@@ -42,12 +42,16 @@ public:
 	enum Mode : int32_t {
 		MODE_READ,
 		MODE_WRITE_AES256,
+		MODE_READ_HMAC_V2,
+		MODE_WRITE_HMAC_V2,
 		MODE_MAX
 	};
 
 private:
 	Vector<uint8_t> iv;
 	Vector<uint8_t> key;
+	Vector<uint8_t> mac_key;
+	bool hardened = false;
 	bool writing = false;
 	Ref<FileAccess> file;
 	uint64_t base = 0;
@@ -62,6 +66,7 @@ private:
 public:
 	Error open_and_parse(Ref<FileAccess> p_base, const Vector<uint8_t> &p_key, Mode p_mode, bool p_with_magic = true, const Vector<uint8_t> &p_iv = Vector<uint8_t>());
 	Error open_and_parse_password(Ref<FileAccess> p_base, const String &p_key, Mode p_mode);
+	Error open_and_parse_hmac(Ref<FileAccess> p_base, const Vector<uint8_t> &p_enc_key, const Vector<uint8_t> &p_mac_key, Mode p_mode, const Vector<uint8_t> &p_iv = Vector<uint8_t>());
 
 	Vector<uint8_t> get_iv() const { return iv; }
 

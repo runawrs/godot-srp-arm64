@@ -32,9 +32,29 @@
 
 #include "core/io/file_access_encrypted.h"
 #include "core/io/file_access_patched.h"
+#include "core/io/pck_hardened.h"
 #include "core/object/script_language.h"
 #include "core/os/os.h"
 #include "core/version.h"
+
+static Vector<uint8_t> _get_hardened_master_key(const Vector<uint8_t> &p_decryption_key) {
+	Vector<uint8_t> key;
+#ifdef TOOLS_ENABLED
+	if (!p_decryption_key.is_empty()) {
+		ERR_FAIL_COND_V_MSG(p_decryption_key.size() != 32, Vector<uint8_t>(), "Decryption key must be 256-bit.");
+		constexpr uint8_t empty_key[32] = {};
+		if (memcmp(script_encryption_key, empty_key, sizeof(empty_key)) == 0) {
+			key = p_decryption_key;
+			return key;
+		}
+	}
+#else
+	(void)p_decryption_key;
+#endif
+	key.resize(32);
+	memcpy(key.ptrw(), script_encryption_key, 32);
+	return key;
+}
 
 Error PackedData::add_pack(const String &p_path, bool p_replace_files, uint64_t p_offset, const Vector<uint8_t> &p_decryption_key) {
 	for (int i = 0; i < sources.size(); i++) {
@@ -46,7 +66,7 @@ Error PackedData::add_pack(const String &p_path, bool p_replace_files, uint64_t 
 	return ERR_FILE_UNRECOGNIZED;
 }
 
-void PackedData::add_path(const String &p_pkg_path, const String &p_path, uint64_t p_ofs, uint64_t p_size, const uint8_t *p_md5, PackSource *p_src, bool p_replace_files, bool p_encrypted, bool p_bundle, bool p_delta, const String &p_salt) {
+void PackedData::add_path(const String &p_pkg_path, const String &p_path, uint64_t p_ofs, uint64_t p_size, const uint8_t *p_md5, PackSource *p_src, bool p_replace_files, bool p_encrypted, bool p_bundle, bool p_delta, const String &p_salt, bool p_hardened, const uint8_t *p_pck_salt, const uint8_t *p_file_salt) {
 	String simplified_path = p_path.simplify_path().trim_prefix("res://");
 	PathMD5 pmd5(simplified_path.md5_buffer());
 
@@ -56,6 +76,13 @@ void PackedData::add_path(const String &p_pkg_path, const String &p_path, uint64
 	pf.encrypted = p_encrypted;
 	pf.bundle = p_bundle;
 	pf.delta = p_delta;
+	pf.hardened = p_hardened;
+	if (p_pck_salt != nullptr) {
+		memcpy(pf.pck_salt, p_pck_salt, 32);
+	}
+	if (p_file_salt != nullptr) {
+		memcpy(pf.file_salt, p_file_salt, 16);
+	}
 	pf.pack = p_pkg_path;
 	pf.salt = p_salt;
 	pf.offset = p_ofs;
@@ -288,6 +315,76 @@ bool PackedSourcePCK::try_open_pack(const String &p_path, bool p_replace_files, 
 
 	// Read header.
 	uint32_t version = f->get_32();
+	if (version == PACK_FORMAT_VERSION_V5) {
+		f->seek(pck_start_pos);
+		Vector<uint8_t> header;
+		header.resize(PCK_HARDENED_HEADER_SIZE);
+		ERR_FAIL_COND_V_MSG(f->get_buffer(header.ptrw(), header.size()) != (uint64_t)header.size(), false, "Invalid hardened PCK header.");
+		const uint8_t *hp = header.ptr();
+		uint32_t header_magic = PCKHardened::read_u32(hp);
+		uint32_t header_version = PCKHardened::read_u32(hp + 4);
+		uint32_t ver_major_v5 = PCKHardened::read_u32(hp + 8);
+		uint32_t ver_minor_v5 = PCKHardened::read_u32(hp + 12);
+		uint32_t ver_patch_v5 = PCKHardened::read_u32(hp + 16);
+		uint32_t pack_flags_v5 = PCKHardened::read_u32(hp + 20);
+		uint64_t file_base_v5 = PCKHardened::read_u64(hp + 24);
+		uint64_t dir_offset_v5 = PCKHardened::read_u64(hp + 32);
+		ERR_FAIL_COND_V_MSG(header_magic != PACK_HEADER_MAGIC || header_version != PACK_FORMAT_VERSION_V5, false, "Invalid hardened PCK header magic or version.");
+		ERR_FAIL_COND_V_MSG(ver_major_v5 > GODOT_VERSION_MAJOR || (ver_major_v5 == GODOT_VERSION_MAJOR && ver_minor_v5 > GODOT_VERSION_MINOR), false, vformat("Pack created with a newer version of the engine: %d.%d.%d.", ver_major_v5, ver_minor_v5, ver_patch_v5));
+		ERR_FAIL_COND_V_MSG((pack_flags_v5 & (PACK_DIR_ENCRYPTED | PACK_HARDENED)) != (PACK_DIR_ENCRYPTED | PACK_HARDENED), false, "Hardened PCK is missing required encryption flags.");
+
+		Vector<uint8_t> master_key = _get_hardened_master_key(p_decryption_key);
+		ERR_FAIL_COND_V_MSG(master_key.size() != 32, false, "Invalid decryption key.");
+		ERR_FAIL_COND_V_MSG(!PCKHardened::verify_header_mac(master_key.ptr(), hp), false, "Hardened PCK header authentication failed. The pack was modified or the encryption key is invalid.");
+
+		const uint8_t *pack_salt = hp + 40;
+		uint8_t dir_enc_key[32];
+		uint8_t dir_mac_key[32];
+		PCKHardened::derive_blob_keys(master_key.ptr(), pack_salt, nullptr, PCKHardened::DOMAIN_DIRECTORY, dir_enc_key, dir_mac_key);
+		Vector<uint8_t> dir_enc_vec;
+		dir_enc_vec.resize(32);
+		memcpy(dir_enc_vec.ptrw(), dir_enc_key, 32);
+		Vector<uint8_t> dir_mac_vec;
+		dir_mac_vec.resize(32);
+		memcpy(dir_mac_vec.ptrw(), dir_mac_key, 32);
+
+		f->seek(pck_start_pos + (int64_t)dir_offset_v5);
+		Ref<FileAccessEncrypted> dir_fae;
+		dir_fae.instantiate();
+		ERR_FAIL_COND_V_MSG(dir_fae.is_null(), false, "Can't open hardened encrypted pack directory.");
+		Error dir_err = dir_fae->open_and_parse_hmac(f, dir_enc_vec, dir_mac_vec, FileAccessEncrypted::MODE_READ_HMAC_V2);
+		ERR_FAIL_COND_V_MSG(dir_err != OK, false, "Can't open hardened encrypted pack directory. The pack was modified or the encryption key is invalid.");
+
+		Ref<FileAccess> dir_file = dir_fae;
+		uint32_t file_count = dir_file->get_32();
+		uint64_t dir_len = dir_file->get_length();
+		ERR_FAIL_COND_V_MSG((uint64_t)file_count * 57 + 4 > dir_len, false, "Hardened PCK directory is invalid.");
+		for (uint32_t i = 0; i < file_count; i++) {
+			uint32_t sl = dir_file->get_32();
+			ERR_FAIL_COND_V_MSG(sl == 0 || sl > (1u << 20), false, "Hardened PCK directory path is invalid.");
+			Vector<uint8_t> path_buf;
+			path_buf.resize((int)sl);
+			ERR_FAIL_COND_V_MSG(dir_file->get_buffer(path_buf.ptrw(), sl) != sl, false, "Hardened PCK directory is truncated.");
+			String path = String::utf8((const char *)path_buf.ptr(), (int)sl);
+			uint64_t ofs = dir_file->get_64();
+			uint64_t size = dir_file->get_64();
+			uint8_t md5[16];
+			ERR_FAIL_COND_V_MSG(dir_file->get_buffer(md5, 16) != 16, false, "Hardened PCK directory is truncated.");
+			uint8_t file_salt[PCK_HARDENED_FILE_SALT_SIZE];
+			ERR_FAIL_COND_V_MSG(dir_file->get_buffer(file_salt, PCK_HARDENED_FILE_SALT_SIZE) != PCK_HARDENED_FILE_SALT_SIZE, false, "Hardened PCK directory is truncated.");
+			uint32_t file_flags = dir_file->get_32();
+			if (file_flags & PACK_FILE_REMOVAL) {
+				PackedData::get_singleton()->remove_path(path);
+			} else {
+				ERR_FAIL_COND_V_MSG((file_flags & PACK_FILE_ENCRYPTED) == 0, false, "Hardened PCK contains an unencrypted file entry.");
+				uint64_t abs_file_base = file_base_v5 + (uint64_t)pck_start_pos;
+				PackedData::get_singleton()->add_path(p_path, path, abs_file_base + ofs, size, md5, this, p_replace_files, true, false, (file_flags & PACK_FILE_DELTA) != 0, String(), true, pack_salt, file_salt);
+			}
+		}
+		ERR_FAIL_COND_V_MSG(dir_file->eof_reached() || dir_file->get_position() != dir_len, false, "Hardened PCK directory is corrupted.");
+		return true;
+	}
+
 	uint32_t ver_major = f->get_32();
 	uint32_t ver_minor = f->get_32();
 	uint32_t ver_patch = f->get_32(); // Not used for validation.
@@ -552,7 +649,27 @@ FileAccessPack::FileAccessPack(const String &p_path, const PackedData::PackedFil
 		off = pf.offset;
 	}
 
-	if (pf.encrypted) {
+	if (pf.hardened) {
+		Vector<uint8_t> master_key = _get_hardened_master_key(p_decryption_key);
+		ERR_FAIL_COND_MSG(master_key.size() != 32, vformat(R"(Can't decrypt hardened pack-referenced file "%s" from pack "%s".)", p_path, pf.pack));
+		uint8_t enc_key[32];
+		uint8_t mac_key[32];
+		PCKHardened::derive_blob_keys(master_key.ptr(), pf.pck_salt, pf.file_salt, PCKHardened::DOMAIN_FILE, enc_key, mac_key);
+		Vector<uint8_t> enc_vec;
+		enc_vec.resize(32);
+		memcpy(enc_vec.ptrw(), enc_key, 32);
+		Vector<uint8_t> mac_vec;
+		mac_vec.resize(32);
+		memcpy(mac_vec.ptrw(), mac_key, 32);
+
+		Ref<FileAccessEncrypted> fae;
+		fae.instantiate();
+		ERR_FAIL_COND_MSG(fae.is_null(), vformat(R"(Can't open hardened encrypted pack-referenced file "%s" from pack "%s".)", p_path, pf.pack));
+		Error err = fae->open_and_parse_hmac(f, enc_vec, mac_vec, FileAccessEncrypted::MODE_READ_HMAC_V2);
+		ERR_FAIL_COND_MSG(err != OK, vformat(R"(Can't decrypt hardened pack-referenced file "%s" from pack "%s" due to error "%s".)", p_path, pf.pack, error_names[err]));
+		f = fae;
+		off = 0;
+	} else if (pf.encrypted) {
 		Ref<FileAccessEncrypted> fae;
 		fae.instantiate();
 		ERR_FAIL_COND_MSG(fae.is_null(), vformat(R"(Can't open encrypted pack-referenced file "%s" from pack "%s".)", p_path, pf.pack));

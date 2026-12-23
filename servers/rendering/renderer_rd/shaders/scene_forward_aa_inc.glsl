@@ -1,3 +1,4 @@
+// 画面增强补丁：来源于 B站 大菜头君（已移植至 Godot 4.8）
 #ifdef ALPHA_HASH_USED
 
 float hash_2d(vec2 p) {
@@ -34,6 +35,16 @@ half compute_alpha_hash_threshold(vec3 pos, float hash_scale) {
 
 	float alpha_hash_threshold =
 			(a_interp < (1.0 - min_lerp)) ? ((a_interp < min_lerp) ? cases.x : cases.y) : cases.z;
+
+	// Cranley-Patterson rotate the stochastic threshold across the active TAA
+	// sequence. The distribution remains unbiased, but coverage changes become
+	// temporal samples that TAA can accumulate instead of a spatial hash that
+	// explodes whenever foliage or the camera moves. Shadow-map passes keep the
+	// original stable pattern to avoid injecting temporal noise into cached maps.
+	if (!bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_IN_SHADOW_PASS)) {
+		float temporal_phase = fract(scene_data_block.data.taa_frame_count * 0.61803398875);
+		alpha_hash_threshold = fract(alpha_hash_threshold + temporal_phase);
+	}
 
 	return half(clamp(alpha_hash_threshold, 0.00001, 1.0));
 }

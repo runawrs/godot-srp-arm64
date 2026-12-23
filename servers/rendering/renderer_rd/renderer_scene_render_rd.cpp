@@ -34,6 +34,7 @@
 #include "core/io/image.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
+#include "servers/rendering/renderer_rd/scriptable_render_pipeline.h"
 #include "servers/rendering/renderer_rd/shaders/decal_data_inc.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/light_data_inc.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/scene_data_inc.glsl.gen.h"
@@ -1506,6 +1507,15 @@ void RendererSceneRenderRD::render_scene(const Ref<RenderSceneBuffers> &p_render
 		clear_color = texture_storage->render_target_get_clear_request_color(rb->get_render_target());
 	} else {
 		clear_color = RSG::texture_storage->get_default_clear_color();
+	}
+
+	// Give an installed ScriptableRenderPipeline the chance to take over this view.
+	// When the pipeline reports that it handled the view, the built-in scene passes are skipped.
+	if (p_reflection_probe.is_null()) {
+		RenderPipelineServer *pipeline_server = RenderPipelineServer::get_singleton();
+		if (pipeline_server && pipeline_server->render_scene(&render_data, clear_color)) {
+			return;
+		}
 	}
 
 	//calls _pre_opaque_render between depth pre-pass and opaque pass

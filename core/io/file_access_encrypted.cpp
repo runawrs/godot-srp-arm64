@@ -30,6 +30,7 @@
 
 #include "file_access_encrypted.h"
 
+#include "core/io/pck_hardened.h"
 #include "core/variant/variant.h"
 
 Error FileAccessEncrypted::open_and_parse(Ref<FileAccess> p_base, const Vector<uint8_t> &p_key, Mode p_mode, bool p_with_magic, const Vector<uint8_t> &p_iv) {
@@ -107,11 +108,152 @@ Error FileAccessEncrypted::open_and_parse_password(Ref<FileAccess> p_base, const
 	return open_and_parse(p_base, key_md5, p_mode);
 }
 
+Error FileAccessEncrypted::open_and_parse_hmac(Ref<FileAccess> p_base, const Vector<uint8_t> &p_enc_key, const Vector<uint8_t> &p_mac_key, Mode p_mode, const Vector<uint8_t> &p_iv) {
+	ERR_FAIL_COND_V_MSG(file.is_valid(), ERR_ALREADY_IN_USE, vformat("Can't open file while another file from path '%s' is open.", file->get_path_absolute()));
+	ERR_FAIL_COND_V(p_enc_key.size() != 32 || p_mac_key.size() != 32, ERR_INVALID_PARAMETER);
+	ERR_FAIL_COND_V(p_base.is_null(), ERR_INVALID_PARAMETER);
+
+	pos = 0;
+	eofed = false;
+	hardened = true;
+	key = p_enc_key;
+	mac_key = p_mac_key;
+
+	if (p_mode == MODE_WRITE_HMAC_V2) {
+		data.clear();
+		writing = true;
+		file = p_base;
+		if (p_iv.is_empty()) {
+			iv.resize(16);
+			Error err = CryptoCore::generate_random(iv.ptrw(), 16);
+			ERR_FAIL_COND_V(err != OK, err);
+		} else {
+			ERR_FAIL_COND_V(p_iv.size() != 16, ERR_INVALID_PARAMETER);
+			iv = p_iv;
+		}
+		return OK;
+	}
+
+	if (p_mode != MODE_READ_HMAC_V2) {
+		hardened = false;
+		return ERR_INVALID_PARAMETER;
+	}
+
+	writing = false;
+	uint32_t magic = p_base->get_32();
+	ERR_FAIL_COND_V_MSG(magic != PCK_HARDENED_BLOB_MAGIC, ERR_FILE_UNRECOGNIZED, "Hardened encrypted file has an invalid magic.");
+	uint32_t blob_version = p_base->get_32();
+	ERR_FAIL_COND_V_MSG(blob_version != PCK_HARDENED_BLOB_VERSION, ERR_FILE_UNRECOGNIZED, "Hardened encrypted file has an unsupported version.");
+	uint64_t plain_size = p_base->get_64();
+	ERR_FAIL_COND_V_MSG(plain_size > (uint64_t)INT_MAX - 16, ERR_FILE_CORRUPT, "Hardened encrypted file is too large.");
+
+	iv.resize(16);
+	ERR_FAIL_COND_V_MSG(p_base->get_buffer(iv.ptrw(), 16) != 16, ERR_FILE_CORRUPT, "Hardened encrypted file is truncated.");
+	uint8_t expected_mac[32];
+	ERR_FAIL_COND_V_MSG(p_base->get_buffer(expected_mac, 32) != 32, ERR_FILE_CORRUPT, "Hardened encrypted file is truncated.");
+
+	uint64_t cipher_len = ((plain_size + 15) / 16) * 16;
+	uint64_t base_pos = p_base->get_position();
+	ERR_FAIL_COND_V_MSG(p_base->get_length() < base_pos + cipher_len, ERR_FILE_CORRUPT, "Hardened encrypted file is truncated.");
+
+	Vector<uint8_t> cipher;
+	cipher.resize((int)cipher_len);
+	if (cipher_len > 0 && p_base->get_buffer(cipher.ptrw(), cipher_len) != cipher_len) {
+		ERR_FAIL_V_MSG(ERR_FILE_CORRUPT, "Hardened encrypted file is truncated.");
+	}
+
+	uint8_t header_prefix[32];
+	PCKHardened::write_u32(header_prefix, magic);
+	PCKHardened::write_u32(header_prefix + 4, blob_version);
+	PCKHardened::write_u64(header_prefix + 8, plain_size);
+	memcpy(header_prefix + 16, iv.ptr(), 16);
+
+	Vector<uint8_t> mac_input;
+	mac_input.resize(32 + (int)cipher_len);
+	memcpy(mac_input.ptrw(), header_prefix, 32);
+	if (cipher_len > 0) {
+		memcpy(mac_input.ptrw() + 32, cipher.ptr(), cipher_len);
+	}
+	uint8_t computed_mac[32];
+	Error err = CryptoCore::hmac_sha256(mac_key.ptr(), 32, mac_input.ptr(), mac_input.size(), computed_mac);
+	ERR_FAIL_COND_V_MSG(err != OK, err, "Failed to compute hardened encrypted file MAC.");
+	ERR_FAIL_COND_V_MSG(!CryptoCore::constant_time_compare(expected_mac, computed_mac, 32), ERR_FILE_CORRUPT, "The HMAC of the hardened encrypted file does not match. It could be corrupted or the decryption key is invalid.");
+
+	data.resize((int)plain_size);
+	if (cipher_len > 0) {
+		Vector<uint8_t> plain;
+		plain.resize((int)cipher_len);
+		err = CryptoCore::decrypt_cfb(cipher.ptr(), plain.ptrw(), cipher_len, key.ptr(), 32, iv.ptr());
+		ERR_FAIL_COND_V_MSG(err != OK, err, "Error decrypting hardened file data.");
+		if (plain_size > 0) {
+			memcpy(data.ptrw(), plain.ptr(), plain_size);
+		}
+	}
+
+	file = p_base;
+	length = plain_size;
+	pos = 0;
+	eofed = false;
+	return OK;
+}
+
 Error FileAccessEncrypted::open_internal(const String &p_path, int p_mode_flags) {
 	return OK;
 }
 
 void FileAccessEncrypted::_close() {
+	if (hardened) {
+		if (writing && file.is_valid()) {
+			uint64_t plain_size = data.size();
+			ERR_FAIL_COND_MSG(plain_size > (uint64_t)INT_MAX - 16, "Hardened encrypted file is too large.");
+			uint64_t cipher_len = ((plain_size + 15) / 16) * 16;
+			Vector<uint8_t> cipher;
+			cipher.resize((int)cipher_len);
+			if (plain_size > 0) {
+				memcpy(cipher.ptrw(), data.ptr(), plain_size);
+			}
+			if (cipher_len > plain_size) {
+				memset(cipher.ptrw() + plain_size, 0, cipher_len - plain_size);
+			}
+			Error err = OK;
+			if (cipher_len > 0) {
+				err = CryptoCore::encrypt_cfb(cipher.ptr(), cipher.ptrw(), cipher_len, key.ptr(), 32, iv.ptr());
+			}
+			ERR_FAIL_COND_MSG(err != OK, "Error encrypting hardened file data.");
+
+			uint8_t header_prefix[32];
+			PCKHardened::write_u32(header_prefix, PCK_HARDENED_BLOB_MAGIC);
+			PCKHardened::write_u32(header_prefix + 4, PCK_HARDENED_BLOB_VERSION);
+			PCKHardened::write_u64(header_prefix + 8, plain_size);
+			memcpy(header_prefix + 16, iv.ptr(), 16);
+
+			Vector<uint8_t> mac_input;
+			mac_input.resize(32 + (int)cipher_len);
+			memcpy(mac_input.ptrw(), header_prefix, 32);
+			if (cipher_len > 0) {
+				memcpy(mac_input.ptrw() + 32, cipher.ptr(), cipher_len);
+			}
+			uint8_t tag[32];
+			err = CryptoCore::hmac_sha256(mac_key.ptr(), 32, mac_input.ptr(), mac_input.size(), tag);
+			ERR_FAIL_COND_MSG(err != OK, "Error computing hardened file MAC.");
+
+			file->store_32(PCK_HARDENED_BLOB_MAGIC);
+			file->store_32(PCK_HARDENED_BLOB_VERSION);
+			file->store_64(plain_size);
+			file->store_buffer(iv.ptr(), 16);
+			file->store_buffer(tag, 32);
+			if (cipher_len > 0) {
+				file->store_buffer(cipher.ptr(), cipher_len);
+			}
+		}
+		data.clear();
+		mac_key.clear();
+		file.unref();
+		hardened = false;
+		writing = false;
+		return;
+	}
+
 	if (file.is_null()) {
 		return;
 	}

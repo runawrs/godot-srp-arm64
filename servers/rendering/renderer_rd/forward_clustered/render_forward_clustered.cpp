@@ -30,6 +30,9 @@
 
 #include "render_forward_clustered.h"
 
+#include "servers/rendering/environment_contact_shadows_settings.h"
+#include "servers/rendering/light_contact_shadows_settings.h"
+
 #include "core/config/project_settings.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
@@ -124,6 +127,10 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::free_data() {
 		render_buffers->clear_context(RB_SCOPE_SSAO);
 		render_buffers->clear_context(RB_SCOPE_SSR);
 		render_buffers->clear_context(RB_SCOPE_SSCS);
+		// [画面增强：来源于 B站 大菜头君]
+		render_buffers->clear_context(RB_SCOPE_BETTER_SSR); // BETTER_SSR_DEFAULT_ENVIRONMENT_V2
+		ss_effects_data.better_ssr = RendererRD::BetterSSREffects::RenderBuffers();
+		render_buffers->clear_context(RB_SCOPE_ENVIRONMENT_SSGI);
 	}
 
 	if (cluster_builder) {
@@ -733,6 +740,11 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 	}
 
 	scene_state.ubo.gi_upscale_for_msaa = false;
+	scene_state.ubo.contact_shadow_directional_mask = contact_shadow_directional_mask;
+	scene_state.ubo.contact_shadow_local_masks[0] = contact_shadow_omni_masks[0];
+	scene_state.ubo.contact_shadow_local_masks[1] = contact_shadow_omni_masks[1];
+	scene_state.ubo.contact_shadow_local_masks[2] = contact_shadow_spot_masks[0];
+	scene_state.ubo.contact_shadow_local_masks[3] = contact_shadow_spot_masks[1];
 	scene_state.ubo.volumetric_fog_enabled = false;
 
 	if (rd.is_valid()) {
@@ -771,6 +783,8 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 			ss_flags |= environment_get_ssil_enabled(p_render_data->environment) ? SCREEN_SPACE_EFFECTS_FLAGS_USE_SSIL : 0;
 			ss_flags |= environment_get_ssr_enabled(p_render_data->environment) ? SCREEN_SPACE_EFFECTS_FLAGS_USE_SSR : 0;
 			ss_flags |= bool(GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/contact_shadow/enabled")) ? SCREEN_SPACE_EFFECTS_FLAGS_USE_SSCS : 0;
+			// [画面增强：来源于 B站 大菜头君] 环境接触阴影使用独立标志位（bit 5）
+			ss_flags |= contact_shadows_active ? SCREEN_SPACE_EFFECTS_FLAGS_USE_CONTACT_SHADOWS : 0;
 
 			if (rd.is_valid()) {
 				Ref<RenderBufferDataForwardClustered> rb_data;
@@ -1447,6 +1461,144 @@ void RenderForwardClustered::setup_added_decal(const Transform3D &p_transform, c
 
 /* Render scene */
 
+
+void RenderForwardClustered::_render_environment_ssgi_material_buffers(RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers) {
+	ERR_FAIL_NULL(environment_ssgi_effects);
+	ERR_FAIL_COND(p_render_buffers.is_null());
+	ERR_FAIL_NULL(p_render_data);
+	ERR_FAIL_NULL(p_render_data->scene_data);
+	ERR_FAIL_NULL(p_render_data->instances);
+
+	Ref<RenderBufferDataForwardClustered> rb_data = p_render_buffers->get_custom_data(RB_SCOPE_FORWARD_CLUSTERED);
+	ERR_FAIL_COND(rb_data.is_null());
+	environment_ssgi_effects->prepare_material_buffers(p_render_buffers, rb_data->environment_ssgi);
+
+	const Rect2i region(Vector2i(), p_render_buffers->get_internal_size());
+	float exposure_normalization = 1.0f;
+	if (p_render_data->camera_attributes.is_valid()) {
+		exposure_normalization = RSG::camera_attributes->camera_attributes_get_exposure_normalization_factor(p_render_data->camera_attributes);
+	}
+
+	for (uint32_t view = 0; view < p_render_data->scene_data->view_count; view++) {
+		const RID framebuffer = environment_ssgi_effects->get_material_framebuffer(p_render_buffers, rb_data->environment_ssgi, view);
+		ERR_CONTINUE(framebuffer.is_null());
+
+		Transform3D view_transform = p_render_data->scene_data->cam_transform;
+		view_transform.origin += view_transform.basis.xform(p_render_data->scene_data->view_eye_offset[view]);
+
+		RenderSceneDataRD material_scene_data;
+		material_scene_data.cam_projection = p_render_data->scene_data->view_projection[view];
+		material_scene_data.cam_transform = view_transform;
+		material_scene_data.view_projection[0] = p_render_data->scene_data->view_projection[view];
+		// Match the main viewport projection exactly. The main Forward+ viewport uses
+		// a Vulkan Y correction and may also contain a TAA jitter offset. Leaving these
+		// fields at their defaults renders all material attachments vertically inverted
+		// and misaligns them with scene color, depth and motion vectors.
+		material_scene_data.flip_y = p_render_data->scene_data->flip_y;
+		material_scene_data.taa_jitter = p_render_data->scene_data->taa_jitter;
+		material_scene_data.taa_frame_count = p_render_data->scene_data->taa_frame_count;
+		material_scene_data.cam_orthogonal = p_render_data->scene_data->cam_orthogonal;
+		material_scene_data.z_near = p_render_data->scene_data->z_near;
+		material_scene_data.z_far = p_render_data->scene_data->z_far;
+		material_scene_data.dual_paraboloid_side = 0;
+		material_scene_data.material_uv2_mode = false;
+		// MODE_RENDER_MATERIAL converts Alpha Scissor/Hash results to alpha 0/1.
+		// The paired scene_forward_clustered.glsl v2.3 change makes material
+		// passes honor this threshold even when USE_OPAQUE_PREPASS is not defined,
+		// which is the normal case for Alpha Scissor/Hash foliage materials.
+		material_scene_data.opaque_prepass_threshold = 0.99f;
+		material_scene_data.emissive_exposure_normalization = exposure_normalization;
+		material_scene_data.time = time;
+		material_scene_data.time_step = time_step;
+		material_scene_data.main_cam_transform = view_transform;
+
+		RenderDataRD material_render_data;
+		material_render_data.scene_data = &material_scene_data;
+		material_render_data.cluster_size = 1;
+		material_render_data.cluster_max_elements = 32;
+		material_render_data.instances = p_render_data->instances;
+
+		scene_shader.enable_advanced_shader_group();
+		_update_render_base_uniform_set();
+
+		const Size2i screen_size = RD::get_singleton()->framebuffer_get_size(framebuffer);
+		const uint32_t uniform_buffer_index = _setup_environment(&material_render_data, true, screen_size, screen_size, Color());
+		const PassMode pass_mode = PASS_MODE_DEPTH_MATERIAL;
+		_fill_render_list(RENDER_LIST_SECONDARY, &material_render_data, pass_mode);
+
+		// MODE_RENDER_MATERIAL is also used by VoxelGI and normally includes alpha-only
+		// surfaces. SSGI is composited before the transparent pass, so keep only surfaces
+		// that belong to the opaque/depth path to match the main depth and scene color.
+		Vector<GeometryInstanceSurfaceDataCache *> opaque_material_elements;
+		for (uint32_t i = 0; i < render_list[RENDER_LIST_SECONDARY].elements.size(); i++) {
+			GeometryInstanceSurfaceDataCache *element = render_list[RENDER_LIST_SECONDARY].elements[i];
+			if (element->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE)) {
+				opaque_material_elements.push_back(element);
+			}
+		}
+		render_list[RENDER_LIST_SECONDARY].clear();
+		for (GeometryInstanceSurfaceDataCache *element : opaque_material_elements) {
+			render_list[RENDER_LIST_SECONDARY].add_element(element);
+		}
+
+		render_list[RENDER_LIST_SECONDARY].sort_by_key();
+		_fill_instance_data(RENDER_LIST_SECONDARY);
+		const RID render_pass_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_SECONDARY, nullptr, false, RID(), RendererRD::MaterialStorage::get_singleton()->samplers_rd_get_default(), uniform_buffer_index);
+
+		Vector<Color> clear_colors = {
+			Color(0, 0, 0, 0),
+			Color(0, 0, 0, 0),
+			Color(0, 0, 0, 0),
+			Color(0, 0, 0, 0),
+			Color(0, 0, 0, 0),
+		};
+		RenderListParameters render_list_parameters(render_list[RENDER_LIST_SECONDARY].elements.ptr(), render_list[RENDER_LIST_SECONDARY].element_info.ptr(), render_list[RENDER_LIST_SECONDARY].elements.size(), true, pass_mode, 0, true, false, render_pass_uniform_set);
+		RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer, RD::DRAW_CLEAR_ALL, clear_colors, 0.0f, 0, region);
+		_render_list(draw_list, RD::get_singleton()->framebuffer_get_format(framebuffer), &render_list_parameters, 0, render_list_parameters.element_count);
+		RD::get_singleton()->draw_list_end();
+	}
+}
+
+void RenderForwardClustered::_process_environment_ssgi(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_environment, const Projection *p_projections, const Transform3D &p_transform) {
+	ERR_FAIL_NULL(environment_ssgi_effects);
+	ERR_FAIL_COND(p_render_buffers.is_null());
+	Ref<RenderBufferDataForwardClustered> rb_data = p_render_buffers->get_custom_data(RB_SCOPE_FORWARD_CLUSTERED);
+	ERR_FAIL_COND(rb_data.is_null());
+	const EnvironmentSSGISettings settings = EnvironmentSSGISettingsRegistry::get(p_environment);
+	if (!settings.enabled) {
+		rb_data->environment_ssgi.history_valid = false;
+		rb_data->environment_ssgi.radiance_valid = false;
+		return;
+	}
+	RENDER_TIMESTAMP("Process Environment SSGI");
+
+	RendererRD::EnvironmentSSGIEffects::EnvironmentData environment_data;
+	environment_data.ambient_color = environment_get_ambient_light(p_environment);
+	environment_data.ambient_energy = environment_get_ambient_light_energy(p_environment);
+	environment_data.fog.volumetric_fog_texture = RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_3D_WHITE);
+	if (p_environment.is_valid()) {
+		environment_data.fog.fog_enabled = environment_get_fog_enabled(p_environment);
+		environment_data.fog.depth_mode = environment_get_fog_mode(p_environment) == RSE::EnvironmentFogMode::ENV_FOG_MODE_DEPTH;
+		environment_data.fog.density = environment_get_fog_density(p_environment);
+		environment_data.fog.height = environment_get_fog_height(p_environment);
+		environment_data.fog.height_density = environment_get_fog_height_density(p_environment);
+		environment_data.fog.depth_curve = environment_get_fog_depth_curve(p_environment);
+		environment_data.fog.depth_begin = environment_get_fog_depth_begin(p_environment);
+		const float configured_depth_end = environment_get_fog_depth_end(p_environment);
+		environment_data.fog.depth_end = configured_depth_end > 0.0f ? configured_depth_end : p_projections[0].get_z_far();
+	}
+	if (p_render_buffers->has_custom_data(RB_SCOPE_FOG)) {
+		Ref<RendererRD::Fog::VolumetricFog> volumetric_fog = p_render_buffers->get_custom_data(RB_SCOPE_FOG);
+		if (volumetric_fog.is_valid() && volumetric_fog->fog_map.is_valid() && volumetric_fog->length > 0.0f) {
+			environment_data.fog.volumetric_enabled = true;
+			environment_data.fog.volumetric_fog_texture = volumetric_fog->fog_map;
+			environment_data.fog.volumetric_inv_length = 1.0f / volumetric_fog->length;
+			environment_data.fog.volumetric_detail_spread = volumetric_fog->spread > 0.0f ? 1.0f / volumetric_fog->spread : 1.0f;
+		}
+	}
+	environment_ssgi_effects->process(p_render_buffers, rb_data->environment_ssgi, settings, p_projections, p_transform, environment_data);
+}
+
 void RenderForwardClustered::_process_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_environment, const RID *p_normal_buffers, const Projection *p_projections) {
 	ERR_FAIL_NULL(ss_effects);
 	ERR_FAIL_COND(p_render_buffers.is_null());
@@ -1508,7 +1660,7 @@ void RenderForwardClustered::_process_ssil(Ref<RenderSceneBuffersRD> p_render_bu
 	rb_data->ss_effects_data.ssil_last_frame_transform = transform;
 }
 
-void RenderForwardClustered::_process_ssr(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_environment, const RID *p_normal_slices, const Projection *p_projections, const Vector3 *p_eye_offsets, const Transform3D &p_transform) {
+void RenderForwardClustered::_process_ssr(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_environment, const RID *p_normal_slices, const Projection *p_projections, const Vector3 *p_eye_offsets, const Transform3D &p_transform, const Vector2 &p_taa_jitter, bool p_flip_y, bool p_projection_jitter_enabled) {
 	ERR_FAIL_NULL(ss_effects);
 	ERR_FAIL_COND(p_render_buffers.is_null());
 
@@ -1533,7 +1685,29 @@ void RenderForwardClustered::_process_ssr(Ref<RenderSceneBuffersRD> p_render_buf
 	}
 	rb_data->ss_effects_data.ssr_last_frame_transform = p_transform;
 
-	ss_effects->screen_space_reflection(p_render_buffers, rb_data->ss_effects_data.ssr, p_normal_slices, environment_get_ssr_max_steps(p_environment), environment_get_ssr_fade_in(p_environment), environment_get_ssr_fade_out(p_environment), environment_get_ssr_depth_tolerance(p_environment), p_projections, reprojections, p_eye_offsets, *copy_effects);
+	const BetterSSRSettings better_ssr_settings = BetterSSRSettingsRegistry::get(p_environment);
+	const bool better_ssr_prepare_only = better_ssr_settings.enabled && better_ssr_effects != nullptr && !better_ssr_settings.original_ssr_fallback;
+	ss_effects->screen_space_reflection(p_render_buffers, rb_data->ss_effects_data.ssr, p_normal_slices, environment_get_ssr_max_steps(p_environment), environment_get_ssr_fade_in(p_environment), environment_get_ssr_fade_out(p_environment), environment_get_ssr_depth_tolerance(p_environment), p_projections, reprojections, p_eye_offsets, *copy_effects, better_ssr_prepare_only);
+
+	// Better SSR reuses the stock depth pyramid. The stock color pass is only
+	// retained when the explicit original-SSR fallback is enabled.
+	if (better_ssr_settings.enabled && better_ssr_effects != nullptr) {
+		better_ssr_effects->process(p_render_buffers,
+				rb_data->ss_effects_data.better_ssr,
+				rb_data->ss_effects_data.ssr,
+				p_normal_slices,
+				better_ssr_settings,
+				p_projections,
+				p_eye_offsets,
+				p_transform,
+				p_taa_jitter,
+				p_flip_y,
+				p_projection_jitter_enabled,
+				*copy_effects);
+	} else {
+		rb_data->ss_effects_data.better_ssr.history_valid = false;
+		rb_data->ss_effects_data.better_ssr.source_valid = false;
+	}
 }
 
 void RenderForwardClustered::_process_sscs(Ref<RenderSceneBuffersRD> p_render_buffers, const Projection *p_projections, const Transform3D &p_transform, const LocalVector<int> &p_contact_shadows, const RenderShadowData *p_render_shadows, const float p_taa_frame_count) {
@@ -1715,7 +1889,11 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 		}
 
 		if (p_use_ssr) {
-			_process_ssr(rb, p_render_data->environment, p_normal_roughness_slices, p_render_data->scene_data->view_projection, p_render_data->scene_data->view_eye_offset, p_render_data->scene_data->cam_transform);
+			const RSE::ViewportScaling3DMode scaling_mode = rb->get_scaling_3d_mode();
+			const bool projection_jitter_enabled = rb->get_use_taa() ||
+					scaling_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 ||
+					scaling_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL;
+			_process_ssr(rb, p_render_data->environment, p_normal_roughness_slices, p_render_data->scene_data->view_projection, p_render_data->scene_data->view_eye_offset, p_render_data->scene_data->cam_transform, p_render_data->scene_data->taa_jitter, p_render_data->scene_data->flip_y, projection_jitter_enabled);
 		}
 	}
 
@@ -1881,12 +2059,18 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	}
 
 	bool using_upscaling = scale_type != SCALE_NONE;
+	const EnvironmentSSGISettings environment_ssgi_settings = EnvironmentSSGISettingsRegistry::get(p_render_data->environment);
+	bool using_environment_ssgi = !is_reflection_probe && p_render_data->environment.is_valid() && environment_ssgi_settings.enabled;
+	const BetterSSRSettings better_ssr_settings = BetterSSRSettingsRegistry::get(p_render_data->environment);
+	const bool using_better_ssr = !is_reflection_probe && p_render_data->environment.is_valid() && better_ssr_settings.enabled && better_ssr_effects != nullptr;
 
 	// check if we need motion vectors
 	bool motion_vectors_required;
 	if (using_debug_mvs) {
 		motion_vectors_required = true;
 	} else if (ce_needs_motion_vectors) {
+		motion_vectors_required = true;
+	} else if (using_environment_ssgi) {
 		motion_vectors_required = true;
 	} else if (!is_reflection_probe && using_taa) {
 		motion_vectors_required = true;
@@ -1914,6 +2098,15 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool using_ssao = !is_reflection_probe && p_render_data->environment.is_valid() && environment_get_ssao_enabled(p_render_data->environment);
 	bool using_ssr = false;
 	bool using_sscs = false;
+	// [画面增强：来源于 B站 大菜头君]
+	contact_shadows_active = false;
+	contact_shadow_directional_mask = 0;
+	contact_shadow_omni_masks[0] = 0;
+	contact_shadow_omni_masks[1] = 0;
+	contact_shadow_spot_masks[0] = 0;
+	contact_shadow_spot_masks[1] = 0;
+	Vector<RendererRD::EnvironmentContactShadows::LightData> contact_shadow_lights;
+	EnvironmentContactShadowsSettings contact_shadow_settings;
 	bool using_sdfgi = false;
 	bool using_voxelgi = false;
 	bool reverse_cull = p_render_data->scene_data->cam_transform.basis.determinant() < 0;
@@ -1986,6 +2179,106 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	p_render_data->scene_data->emissive_exposure_normalization = -1.0;
 
+	if (!is_reflection_probe && p_render_data->environment.is_valid() && p_render_data->lights != nullptr) {
+		contact_shadow_settings = EnvironmentContactShadowsSettingsRegistry::get(p_render_data->environment);
+		if (contact_shadow_settings.enabled) {
+			RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
+			const uint32_t max_contact_lights = uint32_t(CLAMP(contact_shadow_settings.max_lights, 1, ENV_CONTACT_SHADOWS_MAX_LIGHTS));
+			const Transform3D inverse_camera = p_render_data->scene_data->cam_transform.affine_inverse();
+
+			// A scene normally has one sun. Reserve at most one slot for a directional
+			// light, then fill the remaining budget with the nearest enabled local lights.
+			for (uint32_t light_i = 0; light_i < p_render_data->lights->size() && contact_shadow_lights.size() < 1; light_i++) {
+				RID light_instance = (*p_render_data->lights)[light_i];
+				RID base = light_storage->light_instance_get_base_light(light_instance);
+				if (light_storage->light_get_type(base) != RSE::LIGHT_DIRECTIONAL || light_storage->light_directional_get_sky_mode(base) == RSE::LIGHT_DIRECTIONAL_SKY_MODE_SKY_ONLY) {
+					continue;
+				}
+				const uint32_t light_index = light_storage->light_instance_get_render_index(light_instance);
+				if (light_index >= light_storage->get_max_directional_lights() || light_storage->light_is_negative(base) || !LightContactShadowsSettingsRegistry::is_enabled(base)) {
+					continue;
+				}
+
+				Transform3D light_transform = light_storage->light_instance_get_base_transform(light_instance);
+				RendererRD::EnvironmentContactShadows::LightData light_data;
+				light_data.texture_layer = contact_shadow_lights.size();
+				light_data.light_type = RendererRD::EnvironmentContactShadows::LIGHT_TYPE_DIRECTIONAL;
+				light_data.light_index = light_index;
+				light_data.direction_view = inverse_camera.basis.xform(light_transform.basis.xform(Vector3(0, 0, 1))).normalized();
+				contact_shadow_lights.push_back(light_data);
+				contact_shadow_directional_mask |= (1u << light_index);
+			}
+
+			struct LocalContactShadowCandidate {
+				RendererRD::EnvironmentContactShadows::LightData light;
+				float camera_distance = 0.0f;
+			};
+			Vector<LocalContactShadowCandidate> local_candidates;
+
+			for (uint32_t light_i = 0; light_i < p_render_data->lights->size(); light_i++) {
+				RID light_instance = (*p_render_data->lights)[light_i];
+				RID base = light_storage->light_instance_get_base_light(light_instance);
+				const RSE::LightType type = light_storage->light_get_type(base);
+				if ((type != RSE::LIGHT_OMNI && type != RSE::LIGHT_SPOT) || light_storage->light_is_negative(base) || !LightContactShadowsSettingsRegistry::is_enabled(base)) {
+					continue;
+				}
+
+				const uint32_t light_index = light_storage->light_instance_get_render_index(light_instance);
+				if (light_index == UINT32_MAX || light_index >= 64) {
+					continue;
+				}
+
+				const Transform3D light_transform = light_storage->light_instance_get_base_transform(light_instance);
+				LocalContactShadowCandidate candidate;
+				candidate.camera_distance = p_render_data->scene_data->cam_transform.origin.distance_squared_to(light_transform.origin);
+				candidate.light.light_type = type == RSE::LIGHT_OMNI ? RendererRD::EnvironmentContactShadows::LIGHT_TYPE_OMNI : RendererRD::EnvironmentContactShadows::LIGHT_TYPE_SPOT;
+				candidate.light.light_index = light_index;
+				candidate.light.position_view = inverse_camera.xform(light_transform.origin);
+				candidate.light.direction_view = inverse_camera.basis.xform(light_transform.basis.xform(Vector3(0, 0, -1))).normalized();
+				candidate.light.range = light_storage->light_get_param(base, RSE::LIGHT_PARAM_RANGE);
+				candidate.light.spot_cos = type == RSE::LIGHT_SPOT ? Math::cos(Math::deg_to_rad(light_storage->light_get_param(base, RSE::LIGHT_PARAM_SPOT_ANGLE))) : -1.0f;
+
+				int insert_at = local_candidates.size();
+				for (int candidate_i = 0; candidate_i < local_candidates.size(); candidate_i++) {
+					if (candidate.camera_distance < local_candidates[candidate_i].camera_distance) {
+						insert_at = candidate_i;
+						break;
+					}
+				}
+				local_candidates.insert(insert_at, candidate);
+			}
+
+			Vector<RendererRD::EnvironmentContactShadows::LightData> selected_omni_lights;
+			Vector<RendererRD::EnvironmentContactShadows::LightData> selected_spot_lights;
+			const uint32_t remaining_local_slots = max_contact_lights - uint32_t(contact_shadow_lights.size());
+			for (int candidate_i = 0; candidate_i < local_candidates.size() && uint32_t(candidate_i) < remaining_local_slots; candidate_i++) {
+				RendererRD::EnvironmentContactShadows::LightData light_data = local_candidates[candidate_i].light;
+				Vector<RendererRD::EnvironmentContactShadows::LightData> *type_lights = light_data.light_type == RendererRD::EnvironmentContactShadows::LIGHT_TYPE_OMNI ? &selected_omni_lights : &selected_spot_lights;
+				int insert_at = type_lights->size();
+				for (int selected_i = 0; selected_i < type_lights->size(); selected_i++) {
+					if (light_data.light_index < (*type_lights)[selected_i].light_index) {
+						insert_at = selected_i;
+						break;
+					}
+				}
+				type_lights->insert(insert_at, light_data);
+			}
+
+			for (RendererRD::EnvironmentContactShadows::LightData light_data : selected_omni_lights) {
+				light_data.texture_layer = contact_shadow_lights.size();
+				contact_shadow_lights.push_back(light_data);
+				contact_shadow_omni_masks[light_data.light_index / 32] |= (1u << (light_data.light_index % 32));
+			}
+			for (RendererRD::EnvironmentContactShadows::LightData light_data : selected_spot_lights) {
+				light_data.texture_layer = contact_shadow_lights.size();
+				contact_shadow_lights.push_back(light_data);
+				contact_shadow_spot_masks[light_data.light_index / 32] |= (1u << (light_data.light_index % 32));
+			}
+
+			contact_shadows_active = !contact_shadow_lights.is_empty();
+		}
+	}
+
 	RD::get_singleton()->draw_command_begin_label("Render Setup");
 
 	_setup_lightmaps(p_render_data, *p_render_data->lightmaps, p_render_data->scene_data->cam_transform);
@@ -2012,10 +2305,12 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			depth_pass_mode = PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI;
 		} else if (p_render_data->environment.is_valid()) {
 			if (using_ssr ||
+					contact_shadows_active ||
 					using_sdfgi ||
 					environment_get_ssao_enabled(p_render_data->environment) ||
 					using_ssil ||
 					using_sscs ||
+					using_environment_ssgi ||
 					ce_needs_normal_roughness ||
 					get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_NORMAL_BUFFER ||
 					scene_state.used_normal_texture) {
@@ -2050,7 +2345,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		using_sss = false;
 	}
 
-	if ((using_sss || ce_needs_separate_specular) && !using_separate_specular) {
+	if ((using_sss || ce_needs_separate_specular || using_environment_ssgi) && !using_separate_specular) {
 		using_separate_specular = true;
 		color_pass_flags |= COLOR_PASS_FLAG_SEPARATE_SPECULAR;
 		color_framebuffer = rb_data->get_color_pass_fb(color_pass_flags);
@@ -2196,7 +2491,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool debug_voxelgis = get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_ALBEDO || get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_LIGHTING || get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_EMISSION;
 	bool debug_sdfgi_probes = get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_SDFGI_PROBES;
 	bool force_depth_pre_pass = scene_state.used_opaque_stencil || using_ssao || using_ssr || using_sscs || using_ssil;
-	bool depth_pre_pass = (force_depth_pre_pass || scene_shader.depth_prepass_enabled) && depth_framebuffer.is_valid();
+	bool depth_pre_pass = (force_depth_pre_pass || using_environment_ssgi || contact_shadows_active || scene_shader.depth_prepass_enabled) && depth_framebuffer.is_valid();
 
 	SceneShaderForwardClustered::ShaderSpecialization base_specialization = scene_shader.default_specialization;
 	base_specialization.use_depth_fog = p_render_data->environment.is_valid() && environment_get_fog_mode(p_render_data->environment) == RSE::EnvironmentFogMode::ENV_FOG_MODE_DEPTH;
@@ -2220,7 +2515,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, nullptr, is_multiview, RID(), samplers, depth_prepass_uniform_buffer_index);
 
-		bool finish_depth = using_ssao || using_ssil || using_sdfgi || using_voxelgi || ce_pre_opaque_resolved_depth || ce_post_opaque_resolved_depth;
+		bool finish_depth = using_ssao || using_ssil || using_environment_ssgi || contact_shadows_active || using_sdfgi || using_voxelgi || ce_pre_opaque_resolved_depth || ce_post_opaque_resolved_depth;
 		RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, depth_pass_mode, 0, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
 		_render_list_with_draw_list(&render_list_params, depth_framebuffer, RD::DrawFlags(needs_pre_resolve ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_ALL), depth_pass_clear, 0.0f, 0u, p_render_data->render_region);
 
@@ -2255,6 +2550,17 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		RENDER_TIMESTAMP("Process Pre Opaque Compositor Effects");
 		_process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE, p_render_data);
+	}
+
+	if (contact_shadows_active && rb_data.is_valid()) {
+		Projection contact_projections[RendererSceneRender::MAX_RENDER_VIEWS];
+		Projection correction;
+		correction.set_depth_correction(p_render_data->scene_data->flip_y);
+		correction.add_jitter_offset(p_render_data->scene_data->taa_jitter);
+		for (uint32_t view = 0; view < p_render_data->scene_data->view_count; view++) {
+			contact_projections[view] = correction * p_render_data->scene_data->view_projection[view];
+		}
+		contact_shadows_effect->process(rb, rb_data->contact_shadows, contact_shadow_settings, contact_projections, contact_shadow_lights);
 	}
 
 	RID normal_roughness_views[RendererSceneRender::MAX_RENDER_VIEWS];
@@ -2400,7 +2706,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	if (use_msaa) {
 		RENDER_TIMESTAMP("Resolve MSAA");
 
-		if (scene_state.used_screen_texture || using_separate_specular || ce_pre_transparent_resolved_color) {
+		if (scene_state.used_screen_texture || using_separate_specular || using_environment_ssgi || using_better_ssr || ce_pre_transparent_resolved_color) {
 			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 				RD::get_singleton()->texture_resolve_multisample(rb->get_color_msaa(v), rb->get_internal_texture(v));
 			}
@@ -2411,11 +2717,38 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			}
 		}
 
-		if (scene_state.used_depth_texture || scene_state.used_normal_texture || using_separate_specular || ce_needs_normal_roughness || ce_pre_transparent_resolved_depth) {
+		if (scene_state.used_depth_texture || scene_state.used_normal_texture || using_separate_specular || using_environment_ssgi || using_better_ssr || ce_needs_normal_roughness || ce_pre_transparent_resolved_depth) {
 			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 				resolve_effects->resolve_depth(rb->get_depth_msaa(v), rb->get_depth_texture(v), rb->get_internal_size(), texture_multisamples[msaa]);
 			}
 		}
+		if (using_environment_ssgi && rb->has_velocity_buffer(true)) {
+			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+				RD::get_singleton()->texture_resolve_multisample(rb->get_velocity_buffer(true, v), rb->get_velocity_buffer(false, v));
+			}
+		}
+	}
+
+	if (using_environment_ssgi) {
+		RD::get_singleton()->draw_command_begin_label("Environment SSGI Material Buffers");
+		_render_environment_ssgi_material_buffers(p_render_data, rb);
+		RD::get_singleton()->draw_command_end_label();
+		RD::get_singleton()->draw_command_begin_label("Environment SSGI");
+		// The depth and material buffers were rendered with Godot's Vulkan depth
+		// correction/Y flip and the current TAA jitter. Feed the exact same projection
+		// convention to the compute trace so UV reconstruction and projection agree.
+		Projection environment_ssgi_projections[RendererSceneRender::MAX_RENDER_VIEWS];
+		Projection environment_ssgi_correction;
+		environment_ssgi_correction.set_depth_correction(p_render_data->scene_data->flip_y);
+		environment_ssgi_correction.add_jitter_offset(p_render_data->scene_data->taa_jitter);
+		for (uint32_t view = 0; view < p_render_data->scene_data->view_count; view++) {
+			environment_ssgi_projections[view] = environment_ssgi_correction * p_render_data->scene_data->view_projection[view];
+		}
+		_process_environment_ssgi(rb, p_render_data->environment, environment_ssgi_projections, p_render_data->scene_data->cam_transform);
+		RD::get_singleton()->draw_command_end_label();
+	} else if (rb_data.is_valid()) {
+		rb_data->environment_ssgi.history_valid = false;
+		rb_data->environment_ssgi.radiance_valid = false;
 	}
 
 	{
@@ -2437,6 +2770,27 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			RENDER_TIMESTAMP("Merge Specular");
 			copy_effects->merge_specular(color_only_framebuffer, rb_data->get_specular(), !use_msaa ? RID() : rb->get_internal_texture(), RID(), p_render_data->scene_data->view_count);
 		}
+	}
+
+
+	// Capture the current opaque scene before transparent rendering. The opaque
+	// material shader has already composited Better SSR and then applied fog. The
+	// capture pass removes the volumetric-fog layer for next frame's trace source,
+	// preserving the intended order: SSR -> fog -> transparent -> TAA.
+	if (using_better_ssr && rb_data.is_valid()) {
+		RendererRD::BetterSSREffects::SourceCaptureData source_capture_data;
+		source_capture_data.volumetric_fog_texture = RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_3D_WHITE);
+		source_capture_data.legacy_blending = fog_use_legacy_blending_get();
+		if (rb->has_custom_data(RB_SCOPE_FOG)) {
+			Ref<RendererRD::Fog::VolumetricFog> volumetric_fog = rb->get_custom_data(RB_SCOPE_FOG);
+			if (volumetric_fog.is_valid() && volumetric_fog->fog_map.is_valid() && volumetric_fog->length > 0.0f) {
+				source_capture_data.volumetric_enabled = true;
+				source_capture_data.volumetric_fog_texture = volumetric_fog->fog_map;
+				source_capture_data.volumetric_inv_length = 1.0f / volumetric_fog->length;
+				source_capture_data.volumetric_detail_spread = volumetric_fog->spread > 0.0f ? 1.0f / volumetric_fog->spread : 1.0f;
+			}
+		}
+		better_ssr_effects->capture_source(rb, rb_data->ss_effects_data.better_ssr, better_ssr_settings, source_capture_data);
 	}
 
 	if (using_separate_specular && is_environment(p_render_data->environment) && (environment_get_background(p_render_data->environment) == RSE::ENV_BG_CANVAS)) {
@@ -2639,7 +2993,19 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		} else if (using_taa) {
 			RD::get_singleton()->draw_command_begin_label("TAA");
 			RENDER_TIMESTAMP("TAA");
-			taa->process(rb, rb->get_base_data_format(), p_render_data->scene_data->z_near, p_render_data->scene_data->z_far);
+			const Transform3D &current_transform = p_render_data->scene_data->cam_transform;
+			const Transform3D &previous_transform = p_render_data->scene_data->prev_cam_transform;
+			const float cut_distance = MAX(float(GLOBAL_GET("rendering/anti_aliasing/taa/camera_cut_distance")), 0.0f);
+			const float cut_angle = MAX(float(GLOBAL_GET("rendering/anti_aliasing/taa/camera_cut_angle")), 0.0f);
+			const float cut_fov = MAX(float(GLOBAL_GET("rendering/anti_aliasing/taa/camera_cut_fov_change")), 0.0f);
+			const float camera_distance = current_transform.origin.distance_to(previous_transform.origin);
+			const float camera_angle = Math::rad_to_deg(current_transform.basis.get_rotation_quaternion().angle_to(previous_transform.basis.get_rotation_quaternion()));
+			float fov_change = 0.0f;
+			if (!p_render_data->scene_data->cam_orthogonal) {
+				fov_change = Math::abs(p_render_data->scene_data->cam_projection.get_fov() - p_render_data->scene_data->prev_cam_projection.get_fov());
+			}
+			const bool reset_history = (cut_distance > 0.0f && camera_distance > cut_distance) || (cut_angle > 0.0f && camera_angle > cut_angle) || (cut_fov > 0.0f && fov_change > cut_fov);
+			taa->process(rb, rb->get_base_data_format(), p_render_data->scene_data->taa_jitter, reset_history);
 			RD::get_singleton()->draw_command_end_label();
 		}
 	}
@@ -3890,6 +4256,22 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		uniforms.push_back(u);
 	}
 #endif // MODULE_TEXTURE_STREAMING_ENABLED
+
+	// [画面增强：来源于 B站 大菜头君] 环境接触阴影纹理使用独立 binding 39，避开 4.8 的 SSCS (37) 与 texture streaming (38)
+	{
+		RD::Uniform u;
+		u.binding = 39;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		RID contact_texture;
+		if (contact_shadows_active && rb.is_valid() && rb->has_texture(RB_SCOPE_ENVIRONMENT_CONTACT_SHADOWS, RB_ENV_CONTACT_SHADOWS_FINAL)) {
+			contact_texture = rb->get_texture(RB_SCOPE_ENVIRONMENT_CONTACT_SHADOWS, RB_ENV_CONTACT_SHADOWS_FINAL);
+		}
+		if (contact_texture.is_null()) {
+			contact_texture = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_WHITE);
+		}
+		u.append_id(contact_texture);
+		uniforms.push_back(u);
+	}
 
 	return UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.get_default_shader_rd(is_multiview), RENDER_PASS_UNIFORM_SET, uniforms);
 }
@@ -5387,8 +5769,11 @@ RenderForwardClustered::RenderForwardClustered() {
 	_update_global_pipeline_data_requirements_from_project();
 
 	taa = memnew(RendererRD::TAA);
+	environment_ssgi_effects = memnew(RendererRD::EnvironmentSSGIEffects);
 	fsr2_effect = memnew(RendererRD::FSR2Effect);
 	ss_effects = memnew(RendererRD::SSEffects);
+	better_ssr_effects = memnew(RendererRD::BetterSSREffects); // BETTER_SSR_DEFAULT_ENVIRONMENT_V2
+	contact_shadows_effect = memnew(RendererRD::EnvironmentContactShadows);
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	motion_vectors_store = memnew(RendererRD::MotionVectorsStore);
 	mfx_temporal_effect = memnew(RendererRD::MFXTemporalEffect);
@@ -5396,6 +5781,21 @@ RenderForwardClustered::RenderForwardClustered() {
 }
 
 RenderForwardClustered::~RenderForwardClustered() {
+	if (better_ssr_effects != nullptr) { // BETTER_SSR_DEFAULT_ENVIRONMENT_V2
+		memdelete(better_ssr_effects);
+		better_ssr_effects = nullptr;
+	}
+
+	if (environment_ssgi_effects != nullptr) {
+		memdelete(environment_ssgi_effects);
+		environment_ssgi_effects = nullptr;
+	}
+
+	if (contact_shadows_effect != nullptr) {
+		memdelete(contact_shadows_effect);
+		contact_shadows_effect = nullptr;
+	}
+
 	if (ss_effects != nullptr) {
 		memdelete(ss_effects);
 		ss_effects = nullptr;

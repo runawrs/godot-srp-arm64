@@ -64,6 +64,7 @@
 #include "servers/movie_writer/movie_writer_pngwav.h"
 #ifdef RD_ENABLED
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
+#include "servers/rendering/renderer_rd/scriptable_render_pipeline.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_data_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_data_rd.h"
@@ -269,6 +270,13 @@ void register_server_types() {
 	GDREGISTER_CLASS(RenderSceneBuffersRD);
 	GDREGISTER_CLASS(FramebufferCacheRD);
 	GDREGISTER_CLASS(UniformSetCacheRD);
+
+	GDREGISTER_CLASS(RenderPipelineContext);
+	GDREGISTER_CLASS(ScriptableRenderPipeline);
+	GDREGISTER_CLASS(RenderPipelineServer);
+	if (!RenderPipelineServer::get_singleton()) {
+		memnew(RenderPipelineServer);
+	}
 #endif // RD_ENABLED
 
 	GDREGISTER_CLASS(CameraFeed);
@@ -400,6 +408,11 @@ void unregister_server_types() {
 
 	ServersDebugger::deinitialize();
 	memdelete(shader_types);
+#ifdef RD_ENABLED
+	if (RenderPipelineServer::get_singleton()) {
+		memdelete(RenderPipelineServer::get_singleton());
+	}
+#endif // RD_ENABLED
 	if constexpr (GD_IS_CLASS_ENABLED(MovieWriterPNGWAV)) {
 		memdelete(writer_pngwav);
 	}
@@ -416,6 +429,9 @@ void register_server_singletons() {
 	Engine::get_singleton()->add_singleton(Engine::Singleton("DisplayServer", DisplayServer::get_singleton(), "DisplayServer"));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("NativeMenu", NativeMenu::get_singleton(), "NativeMenu"));
 	Engine::get_singleton()->add_singleton(Engine::Singleton("RenderingServer", RenderingServer::get_singleton(), "RenderingServer"));
+#ifdef RD_ENABLED
+	Engine::get_singleton()->add_singleton(Engine::Singleton("RenderPipelineServer", RenderPipelineServer::get_singleton(), "RenderPipelineServer"));
+#endif // RD_ENABLED
 #ifndef NAVIGATION_2D_DISABLED
 	Engine::get_singleton()->add_singleton(Engine::Singleton("NavigationServer2D", NavigationServer2D::get_singleton(), "NavigationServer2D"));
 #endif // NAVIGATION_2D_DISABLED

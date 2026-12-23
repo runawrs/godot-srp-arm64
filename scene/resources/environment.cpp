@@ -1,6 +1,7 @@
 /**************************************************************************/
 /*  environment.cpp                                                       */
 /**************************************************************************/
+// 画面增强补丁：来源于 B站 大菜头君（已移植至 Godot 4.8）
 /*                         This file is part of:                          */
 /*                             GODOT ENGINE                               */
 /*                        https://godotengine.org                         */
@@ -262,8 +263,13 @@ void Environment::_update_tonemap() {
 
 void Environment::set_ssr_enabled(bool p_enabled) {
 	ssr_enabled = p_enabled;
+	if (p_enabled && better_ssr_settings.enabled) {
+		better_ssr_settings.enabled = false;
+		_update_better_ssr();
+	}
 	_update_ssr();
-}
+	notify_property_list_changed();
+} // BETTER_SSR_DEFAULT_ENVIRONMENT_V2
 
 bool Environment::is_ssr_enabled() const {
 	return ssr_enabled;
@@ -308,12 +314,233 @@ float Environment::get_ssr_depth_tolerance() const {
 void Environment::_update_ssr() {
 	RS::get_singleton()->environment_set_ssr(
 			environment,
-			ssr_enabled,
+			ssr_enabled || better_ssr_settings.enabled,
 			ssr_max_steps,
 			ssr_fade_in,
 			ssr_fade_out,
 			ssr_depth_tolerance);
 }
+void Environment::_update_better_ssr() {
+	better_ssr_settings.roughness_fade_start = MIN(better_ssr_settings.roughness_fade_start, better_ssr_settings.roughness_cutoff - 0.001f);
+	BetterSSRSettingsRegistry::set(environment, better_ssr_settings);
+}
+
+void Environment::set_better_ssr_enabled(bool p_enabled) {
+	better_ssr_settings.enabled = p_enabled;
+	if (p_enabled) {
+		ssr_enabled = false;
+	}
+	// Better SSR reuses the stock SSR preparation/output contract internally.
+	// The user-facing stock SSR mode remains disabled and is not merged.
+	_update_ssr();
+	_update_better_ssr();
+	notify_property_list_changed();
+}
+
+bool Environment::is_better_ssr_enabled() const {
+	return better_ssr_settings.enabled;
+}
+
+#define BETTER_SSR_FLOAT_IMPL(NAME, FIELD, MIN_VALUE, MAX_VALUE) \
+	void Environment::set_##NAME(float p_value) { \
+		better_ssr_settings.FIELD = CLAMP(p_value, MIN_VALUE, MAX_VALUE); \
+		_update_better_ssr(); \
+	} \
+	float Environment::get_##NAME() const { \
+		return better_ssr_settings.FIELD; \
+	}
+
+#define BETTER_SSR_INT_IMPL(NAME, FIELD, MIN_VALUE, MAX_VALUE) \
+	void Environment::set_##NAME(int p_value) { \
+		better_ssr_settings.FIELD = CLAMP(p_value, MIN_VALUE, MAX_VALUE); \
+		_update_better_ssr(); \
+	} \
+	int Environment::get_##NAME() const { \
+		return better_ssr_settings.FIELD; \
+	}
+
+BETTER_SSR_INT_IMPL(better_ssr_max_steps, max_steps, 1, 128)
+BETTER_SSR_INT_IMPL(better_ssr_binary_steps, binary_steps, 0, 12)
+BETTER_SSR_FLOAT_IMPL(better_ssr_max_distance, max_distance, 0.1f, 1000.0f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_pixel_stride, pixel_stride, 0.05f, 8.0f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_thickness, thickness, 0.001f, 5.0f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_contact_bias, contact_bias, 0.0001f, 1.0f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_edge_fade, edge_fade, 0.0001f, 0.5f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_roughness_cutoff, roughness_cutoff, 0.01f, 0.999f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_far_fade_start, far_fade_start, 0.0f, 0.999f)
+
+void Environment::set_better_ssr_temporal_enabled(bool p_enabled) {
+	better_ssr_settings.temporal_enabled = p_enabled;
+	_update_better_ssr();
+}
+
+bool Environment::is_better_ssr_temporal_enabled() const {
+	return better_ssr_settings.temporal_enabled;
+}
+
+void Environment::set_better_ssr_temporal_hold_last_on_miss(bool p_enabled) {
+	better_ssr_settings.temporal_hold_last_on_miss = p_enabled;
+	_update_better_ssr();
+}
+
+bool Environment::is_better_ssr_temporal_hold_last_on_miss() const {
+	return better_ssr_settings.temporal_hold_last_on_miss;
+}
+
+BETTER_SSR_FLOAT_IMPL(better_ssr_temporal_weight, temporal_weight, 0.0f, 0.999f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_temporal_miss_decay, temporal_miss_decay, 0.0f, 1.0f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_temporal_edge_recovery_strength, temporal_edge_recovery_strength, 0.0f, 1.0f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_temporal_depth_rejection, temporal_depth_rejection, 0.0001f, 1.0f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_temporal_normal_rejection, temporal_normal_rejection, -1.0f, 1.0f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_temporal_motion_response, temporal_motion_response, 0.0f, 4.0f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_velocity_scale, velocity_scale, 0.0f, 4.0f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_temporal_clamp_strength, temporal_clamp_strength, 0.0f, 1.0f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_temporal_max_frames, temporal_max_frames, 1.0f, 128.0f)
+
+BETTER_SSR_FLOAT_IMPL(better_ssr_roughness_blur_radius, roughness_blur_radius, 0.0f, 256.0f)
+BETTER_SSR_INT_IMPL(better_ssr_roughness_blur_samples, roughness_blur_samples, 1, 64)
+BETTER_SSR_FLOAT_IMPL(better_ssr_roughness_blur_power, roughness_blur_power, 0.05f, 4.0f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_roughness_fade_start, roughness_fade_start, 0.0f, 0.998f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_fallback_fade, fallback_fade, 0.001f, 1.0f)
+
+BETTER_SSR_FLOAT_IMPL(better_ssr_intensity, intensity, 0.0f, 4.0f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_blend_factor, blend_factor, 0.0f, 1.0f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_max_reflection_luminance, max_reflection_luminance, 0.0f, 128.0f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_reflection_clamp_knee, reflection_clamp_knee, 0.0f, 0.999f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_camera_cut_distance, camera_cut_distance, 0.0f, 1000.0f)
+BETTER_SSR_FLOAT_IMPL(better_ssr_camera_cut_angle_degrees, camera_cut_angle_degrees, 0.0f, 180.0f)
+
+void Environment::set_better_ssr_source_exclude_volumetric_fog(bool p_enabled) {
+	better_ssr_settings.source_exclude_volumetric_fog = p_enabled;
+	_update_better_ssr();
+}
+
+bool Environment::is_better_ssr_source_exclude_volumetric_fog() const {
+	return better_ssr_settings.source_exclude_volumetric_fog;
+}
+
+BETTER_SSR_FLOAT_IMPL(better_ssr_source_fog_min_transmittance, source_fog_min_transmittance, 0.001f, 1.0f)
+
+#undef BETTER_SSR_FLOAT_IMPL
+#undef BETTER_SSR_INT_IMPL
+
+
+
+// Environment SSGI
+void Environment::_update_ssgi() { EnvironmentSSGISettingsRegistry::set(environment, ssgi_settings); }
+void Environment::set_ssgi_enabled(bool p_enabled){ssgi_settings.enabled=p_enabled;_update_ssgi();notify_property_list_changed();}
+bool Environment::is_ssgi_enabled() const{return ssgi_settings.enabled;}
+#define SSGI_INT_IMPL(NAME,FIELD,MINV,MAXV) void Environment::set_##NAME(int v){ssgi_settings.FIELD=CLAMP(v,MINV,MAXV);_update_ssgi();} int Environment::get_##NAME() const{return ssgi_settings.FIELD;}
+#define SSGI_FLOAT_IMPL(NAME,FIELD,MINV,MAXV) void Environment::set_##NAME(float v){ssgi_settings.FIELD=CLAMP(v,MINV,MAXV);_update_ssgi();} float Environment::get_##NAME() const{return ssgi_settings.FIELD;}
+#define SSGI_BOOL_IMPL(NAME,FIELD) void Environment::set_##NAME(bool v){ssgi_settings.FIELD=v;_update_ssgi();} bool Environment::is_##NAME() const{return ssgi_settings.FIELD;}
+SSGI_INT_IMPL(ssgi_ray_count,ray_count,1,8)
+SSGI_INT_IMPL(ssgi_max_steps,max_steps,4,128)
+SSGI_FLOAT_IMPL(ssgi_max_distance,max_distance,0.1f,1000.0f)
+SSGI_FLOAT_IMPL(ssgi_step_length,step_length,0.01f,10.0f)
+SSGI_FLOAT_IMPL(ssgi_thickness,thickness,0.001f,10.0f)
+SSGI_FLOAT_IMPL(ssgi_contact_bias,contact_bias,0.0f,2.0f)
+SSGI_FLOAT_IMPL(ssgi_edge_fade,edge_fade,0.001f,0.5f)
+SSGI_FLOAT_IMPL(ssgi_far_fade_start,far_fade_start,0.0f,0.99f)
+SSGI_FLOAT_IMPL(ssgi_bounce_clamp,bounce_clamp,0.01f,128.0f)
+SSGI_FLOAT_IMPL(ssgi_environment_contribution,environment_contribution,0.0f,2.0f)
+SSGI_FLOAT_IMPL(ssgi_emission_contribution,emission_contribution,0.0f,2.0f)
+SSGI_BOOL_IMPL(ssgi_hit_reprojection_enabled,hit_reprojection_enabled)
+SSGI_FLOAT_IMPL(ssgi_hit_velocity_scale,hit_velocity_scale,-4.0f,4.0f)
+SSGI_FLOAT_IMPL(ssgi_hit_depth_rejection,hit_depth_rejection,0.0001f,1.0f)
+SSGI_FLOAT_IMPL(ssgi_hit_normal_rejection,hit_normal_rejection,-1.0f,1.0f)
+SSGI_FLOAT_IMPL(ssgi_radiance_mip,radiance_mip,0.0f,8.0f)
+SSGI_BOOL_IMPL(ssgi_current_frame_fallback,current_frame_fallback)
+SSGI_BOOL_IMPL(ssgi_prefilter_enabled,prefilter_enabled)
+SSGI_INT_IMPL(ssgi_prefilter_radius,prefilter_radius,0,3)
+SSGI_FLOAT_IMPL(ssgi_prefilter_strength,prefilter_strength,0.0f,1.0f)
+SSGI_FLOAT_IMPL(ssgi_prefilter_depth_sigma,prefilter_depth_sigma,0.0001f,1.0f)
+SSGI_FLOAT_IMPL(ssgi_prefilter_normal_power,prefilter_normal_power,1.0f,256.0f)
+SSGI_FLOAT_IMPL(ssgi_prefilter_roughness_response,prefilter_roughness_response,0.0f,64.0f)
+SSGI_BOOL_IMPL(ssgi_temporal_enabled,temporal_enabled)
+SSGI_BOOL_IMPL(ssgi_temporal_hold_last_on_miss,temporal_hold_last_on_miss)
+SSGI_BOOL_IMPL(ssgi_temporal_soft_invalid_hold,temporal_soft_invalid_hold)
+SSGI_FLOAT_IMPL(ssgi_history_weight,history_weight,0.0f,0.999f)
+SSGI_FLOAT_IMPL(ssgi_static_history_weight,history_weight,0.0f,0.999f)
+SSGI_FLOAT_IMPL(ssgi_miss_decay,miss_decay,0.0f,1.0f)
+SSGI_FLOAT_IMPL(ssgi_depth_rejection,depth_rejection,0.0001f,1.0f)
+SSGI_FLOAT_IMPL(ssgi_normal_rejection,normal_rejection,-1.0f,1.0f)
+SSGI_FLOAT_IMPL(ssgi_roughness_rejection,roughness_rejection,0.0f,1.0f)
+SSGI_FLOAT_IMPL(ssgi_motion_response,motion_response,0.0f,4.0f)
+SSGI_FLOAT_IMPL(ssgi_velocity_scale,velocity_scale,-4.0f,4.0f)
+SSGI_FLOAT_IMPL(ssgi_max_history_frames,max_history_frames,1.0f,128.0f)
+SSGI_FLOAT_IMPL(ssgi_variance_clip_gamma,variance_clip_gamma,0.1f,8.0f)
+SSGI_FLOAT_IMPL(ssgi_motion_history_floor,motion_history_weight,0.0f,0.999f)
+SSGI_FLOAT_IMPL(ssgi_motion_history_weight,motion_history_weight,0.0f,0.999f)
+SSGI_FLOAT_IMPL(ssgi_history_ramp_frames,history_ramp_frames,1.0f,128.0f)
+SSGI_FLOAT_IMPL(ssgi_motion_start_pixels,motion_start_pixels,0.0f,64.0f)
+SSGI_FLOAT_IMPL(ssgi_motion_full_pixels,motion_full_pixels,0.01f,128.0f)
+SSGI_FLOAT_IMPL(ssgi_motion_clip_relaxation,motion_clip_relaxation,1.0f,16.0f)
+SSGI_INT_IMPL(ssgi_history_search_radius,history_search_radius,0,2)
+SSGI_BOOL_IMPL(ssgi_bootstrap_enabled,bootstrap_enabled)
+SSGI_FLOAT_IMPL(ssgi_bootstrap_initial_current_weight,bootstrap_initial_current_weight,0.0f,1.0f)
+SSGI_FLOAT_IMPL(ssgi_bootstrap_emissive_clamp,bootstrap_emissive_clamp,1.0f,16.0f)
+SSGI_FLOAT_IMPL(ssgi_bootstrap_frames,bootstrap_frames,1.0f,64.0f)
+SSGI_INT_IMPL(ssgi_denoise_iterations,denoise_iterations,0,5)
+SSGI_FLOAT_IMPL(ssgi_denoise_depth_sigma,denoise_depth_sigma,0.0001f,1.0f)
+SSGI_FLOAT_IMPL(ssgi_denoise_normal_power,denoise_normal_power,1.0f,256.0f)
+SSGI_FLOAT_IMPL(ssgi_denoise_luminance_sigma,denoise_luminance_sigma,0.01f,16.0f)
+SSGI_FLOAT_IMPL(ssgi_denoise_roughness_response,denoise_roughness_response,0.0f,64.0f)
+SSGI_FLOAT_IMPL(ssgi_denoise_strength,denoise_strength,0.0f,1.0f)
+SSGI_BOOL_IMPL(ssgi_second_temporal_enabled,second_temporal_enabled)
+SSGI_BOOL_IMPL(ssgi_second_hold_last_on_miss,second_hold_last_on_miss)
+SSGI_FLOAT_IMPL(ssgi_second_history_weight,second_history_weight,0.0f,0.999f)
+SSGI_FLOAT_IMPL(ssgi_second_miss_decay,second_miss_decay,0.0f,0.999f)
+SSGI_BOOL_IMPL(ssgi_second_low_frequency_mode,second_low_frequency_mode)
+SSGI_FLOAT_IMPL(ssgi_second_change_threshold,second_change_threshold,0.01f,4.0f)
+SSGI_BOOL_IMPL(ssgi_ao_enabled,ao_enabled)
+SSGI_FLOAT_IMPL(ssgi_ao_radius,ao_radius,0.01f,16.0f)
+SSGI_FLOAT_IMPL(ssgi_ao_strength,ao_strength,0.0f,1.0f)
+SSGI_FLOAT_IMPL(ssgi_ao_existing_light_influence,ao_existing_light_influence,0.0f,1.0f)
+SSGI_FLOAT_IMPL(ssgi_intensity,intensity,0.0f,8.0f)
+SSGI_FLOAT_IMPL(ssgi_max_added_luminance,max_added_luminance,0.01f,128.0f)
+SSGI_FLOAT_IMPL(ssgi_indirect_saturation,indirect_saturation,0.0f,4.0f)
+SSGI_FLOAT_IMPL(ssgi_material_ao_strength,material_ao_strength,0.0f,1.0f)
+SSGI_FLOAT_IMPL(ssgi_camera_cut_distance,camera_cut_distance,0.0f,1000.0f)
+SSGI_FLOAT_IMPL(ssgi_camera_cut_angle_degrees,camera_cut_angle_degrees,0.0f,180.0f)
+SSGI_INT_IMPL(ssgi_debug_view,debug_view,0,16)
+#undef SSGI_INT_IMPL
+#undef SSGI_FLOAT_IMPL
+#undef SSGI_BOOL_IMPL
+
+// Contact shadows
+
+void Environment::_update_contact_shadows() {
+	EnvironmentContactShadowsSettingsRegistry::set(environment, contact_shadows_settings);
+}
+
+void Environment::set_contact_shadows_enabled(bool p_enabled) { contact_shadows_settings.enabled = p_enabled; _update_contact_shadows(); }
+bool Environment::is_contact_shadows_enabled() const { return contact_shadows_settings.enabled; }
+void Environment::set_contact_shadows_max_lights(int p_count) { contact_shadows_settings.max_lights = CLAMP(p_count, 1, 8); _update_contact_shadows(); }
+int Environment::get_contact_shadows_max_lights() const { return contact_shadows_settings.max_lights; }
+void Environment::set_contact_shadows_length(float p_length) { contact_shadows_settings.length = MAX(p_length, 0.01f); _update_contact_shadows(); }
+float Environment::get_contact_shadows_length() const { return contact_shadows_settings.length; }
+void Environment::set_contact_shadows_max_distance(float p_distance) { contact_shadows_settings.max_distance = MAX(p_distance, 0.1f); _update_contact_shadows(); }
+float Environment::get_contact_shadows_max_distance() const { return contact_shadows_settings.max_distance; }
+void Environment::set_contact_shadows_fade_distance(float p_distance) { contact_shadows_settings.fade_distance = MAX(p_distance, 0.0f); _update_contact_shadows(); }
+float Environment::get_contact_shadows_fade_distance() const { return contact_shadows_settings.fade_distance; }
+void Environment::set_contact_shadows_opacity(float p_opacity) { contact_shadows_settings.opacity = CLAMP(p_opacity, 0.0f, 1.0f); _update_contact_shadows(); }
+float Environment::get_contact_shadows_opacity() const { return contact_shadows_settings.opacity; }
+void Environment::set_contact_shadows_bias(float p_bias) { contact_shadows_settings.bias = MAX(p_bias, 0.0f); _update_contact_shadows(); }
+float Environment::get_contact_shadows_bias() const { return contact_shadows_settings.bias; }
+void Environment::set_contact_shadows_thickness(float p_thickness) { contact_shadows_settings.thickness = MAX(p_thickness, 0.001f); _update_contact_shadows(); }
+float Environment::get_contact_shadows_thickness() const { return contact_shadows_settings.thickness; }
+void Environment::set_contact_shadows_step_count(int p_steps) { contact_shadows_settings.step_count = CLAMP(p_steps, 4, 64); _update_contact_shadows(); }
+int Environment::get_contact_shadows_step_count() const { return contact_shadows_settings.step_count; }
+void Environment::set_contact_shadows_filter_enabled(bool p_enabled) { contact_shadows_settings.filter_enabled = p_enabled; _update_contact_shadows(); }
+bool Environment::is_contact_shadows_filter_enabled() const { return contact_shadows_settings.filter_enabled; }
+void Environment::set_contact_shadows_filter_radius(int p_radius) { contact_shadows_settings.filter_radius = CLAMP(p_radius, 0, 2); _update_contact_shadows(); }
+int Environment::get_contact_shadows_filter_radius() const { return contact_shadows_settings.filter_radius; }
+void Environment::set_contact_shadows_filter_depth_sigma(float p_sigma) { contact_shadows_settings.filter_depth_sigma = MAX(p_sigma, 0.001f); _update_contact_shadows(); }
+float Environment::get_contact_shadows_filter_depth_sigma() const { return contact_shadows_settings.filter_depth_sigma; }
+void Environment::set_contact_shadows_filter_normal_power(float p_power) { contact_shadows_settings.filter_normal_power = MAX(p_power, 1.0f); _update_contact_shadows(); }
+float Environment::get_contact_shadows_filter_normal_power() const { return contact_shadows_settings.filter_normal_power; }
+void Environment::set_contact_shadows_edge_fade(float p_fade) { contact_shadows_settings.edge_fade = CLAMP(p_fade, 0.0f, 0.25f); _update_contact_shadows(); }
+float Environment::get_contact_shadows_edge_fade() const { return contact_shadows_settings.edge_fade; }
 
 // SSAO
 
@@ -1108,6 +1335,10 @@ void Environment::_validate_property(PropertyInfo &p_property) const {
 	if (!Engine::get_singleton()->is_editor_hint()) {
 		return;
 	}
+	if (p_property.name.begins_with("better_ssr_") && OS::get_singleton()->get_current_rendering_method() != "forward_plus") {
+		p_property.usage = PROPERTY_USAGE_NO_EDITOR;
+		return;
+	}
 	if (p_property.name == "sky" || p_property.name == "sky_custom_fov" || p_property.name == "sky_rotation" || p_property.name == "ambient_light_sky_contribution") {
 		if (bg_mode != BG_SKY && ambient_source != AMBIENT_SOURCE_SKY && reflection_source != REFLECTION_SOURCE_SKY) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
@@ -1182,6 +1413,12 @@ void Environment::_validate_property(PropertyInfo &p_property) const {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 			return;
 		}
+	}
+
+
+	if (p_property.name.begins_with("ssgi_") && OS::get_singleton()->get_current_rendering_method() != "forward_plus") {
+		p_property.usage = PROPERTY_USAGE_NO_EDITOR;
+		return;
 	}
 
 	if (OS::get_singleton()->get_current_rendering_method() != "forward_plus") {
@@ -1336,6 +1573,375 @@ void Environment::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssr_fade_in", PROPERTY_HINT_EXP_EASING, "positive_only"), "set_ssr_fade_in", "get_ssr_fade_in");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssr_fade_out", PROPERTY_HINT_EXP_EASING, "positive_only"), "set_ssr_fade_out", "get_ssr_fade_out");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssr_depth_tolerance", PROPERTY_HINT_RANGE, "0.01,128,0.1"), "set_ssr_depth_tolerance", "get_ssr_depth_tolerance");
+	// Better SSR
+#define BIND_BETTER_SSR_FLOAT(NAME) \
+	ClassDB::bind_method(D_METHOD("set_" #NAME, "value"), &Environment::set_##NAME); \
+	ClassDB::bind_method(D_METHOD("get_" #NAME), &Environment::get_##NAME)
+#define BIND_BETTER_SSR_INT(NAME) BIND_BETTER_SSR_FLOAT(NAME)
+
+	ClassDB::bind_method(D_METHOD("set_better_ssr_enabled", "enabled"), &Environment::set_better_ssr_enabled);
+	ClassDB::bind_method(D_METHOD("is_better_ssr_enabled"), &Environment::is_better_ssr_enabled);
+	BIND_BETTER_SSR_INT(better_ssr_max_steps);
+	BIND_BETTER_SSR_INT(better_ssr_binary_steps);
+	BIND_BETTER_SSR_FLOAT(better_ssr_max_distance);
+	BIND_BETTER_SSR_FLOAT(better_ssr_pixel_stride);
+	BIND_BETTER_SSR_FLOAT(better_ssr_thickness);
+	BIND_BETTER_SSR_FLOAT(better_ssr_contact_bias);
+	BIND_BETTER_SSR_FLOAT(better_ssr_edge_fade);
+	BIND_BETTER_SSR_FLOAT(better_ssr_roughness_cutoff);
+	BIND_BETTER_SSR_FLOAT(better_ssr_far_fade_start);
+	ClassDB::bind_method(D_METHOD("set_better_ssr_temporal_enabled", "enabled"), &Environment::set_better_ssr_temporal_enabled);
+	ClassDB::bind_method(D_METHOD("is_better_ssr_temporal_enabled"), &Environment::is_better_ssr_temporal_enabled);
+	ClassDB::bind_method(D_METHOD("set_better_ssr_temporal_hold_last_on_miss", "enabled"), &Environment::set_better_ssr_temporal_hold_last_on_miss);
+	ClassDB::bind_method(D_METHOD("is_better_ssr_temporal_hold_last_on_miss"), &Environment::is_better_ssr_temporal_hold_last_on_miss);
+	BIND_BETTER_SSR_FLOAT(better_ssr_temporal_weight);
+	BIND_BETTER_SSR_FLOAT(better_ssr_temporal_miss_decay);
+	BIND_BETTER_SSR_FLOAT(better_ssr_temporal_edge_recovery_strength);
+	BIND_BETTER_SSR_FLOAT(better_ssr_temporal_depth_rejection);
+	BIND_BETTER_SSR_FLOAT(better_ssr_temporal_normal_rejection);
+	BIND_BETTER_SSR_FLOAT(better_ssr_temporal_motion_response);
+	BIND_BETTER_SSR_FLOAT(better_ssr_velocity_scale);
+	BIND_BETTER_SSR_FLOAT(better_ssr_temporal_clamp_strength);
+	BIND_BETTER_SSR_FLOAT(better_ssr_temporal_max_frames);
+	BIND_BETTER_SSR_FLOAT(better_ssr_roughness_blur_radius);
+	BIND_BETTER_SSR_INT(better_ssr_roughness_blur_samples);
+	BIND_BETTER_SSR_FLOAT(better_ssr_roughness_blur_power);
+	BIND_BETTER_SSR_FLOAT(better_ssr_roughness_fade_start);
+	BIND_BETTER_SSR_FLOAT(better_ssr_fallback_fade);
+	BIND_BETTER_SSR_FLOAT(better_ssr_intensity);
+	BIND_BETTER_SSR_FLOAT(better_ssr_blend_factor);
+	BIND_BETTER_SSR_FLOAT(better_ssr_max_reflection_luminance);
+	BIND_BETTER_SSR_FLOAT(better_ssr_reflection_clamp_knee);
+	BIND_BETTER_SSR_FLOAT(better_ssr_camera_cut_distance);
+	BIND_BETTER_SSR_FLOAT(better_ssr_camera_cut_angle_degrees);
+	ClassDB::bind_method(D_METHOD("set_better_ssr_source_exclude_volumetric_fog", "enabled"), &Environment::set_better_ssr_source_exclude_volumetric_fog);
+	ClassDB::bind_method(D_METHOD("is_better_ssr_source_exclude_volumetric_fog"), &Environment::is_better_ssr_source_exclude_volumetric_fog);
+	BIND_BETTER_SSR_FLOAT(better_ssr_source_fog_min_transmittance);
+
+#undef BIND_BETTER_SSR_FLOAT
+#undef BIND_BETTER_SSR_INT
+
+	ADD_GROUP("Better SSR", "better_ssr_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "better_ssr_enabled", PROPERTY_HINT_GROUP_ENABLE), "set_better_ssr_enabled", "is_better_ssr_enabled");
+
+	ADD_SUBGROUP("Trace", "better_ssr_trace_");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "better_ssr_trace_max_steps", PROPERTY_HINT_RANGE, "1,128,1"), "set_better_ssr_max_steps", "get_better_ssr_max_steps");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "better_ssr_trace_binary_steps", PROPERTY_HINT_RANGE, "0,12,1"), "set_better_ssr_binary_steps", "get_better_ssr_binary_steps");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_trace_max_distance", PROPERTY_HINT_RANGE, "0.1,1000,0.1,or_greater,suffix:m"), "set_better_ssr_max_distance", "get_better_ssr_max_distance");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_trace_pixel_stride", PROPERTY_HINT_RANGE, "0.05,8,0.01"), "set_better_ssr_pixel_stride", "get_better_ssr_pixel_stride");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_trace_thickness", PROPERTY_HINT_RANGE, "0.001,5,0.001,suffix:m"), "set_better_ssr_thickness", "get_better_ssr_thickness");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_trace_contact_bias", PROPERTY_HINT_RANGE, "0.0001,1,0.0001,suffix:m"), "set_better_ssr_contact_bias", "get_better_ssr_contact_bias");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_trace_edge_fade", PROPERTY_HINT_RANGE, "0.0001,0.5,0.0001"), "set_better_ssr_edge_fade", "get_better_ssr_edge_fade");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_trace_roughness_cutoff", PROPERTY_HINT_RANGE, "0.01,0.999,0.001"), "set_better_ssr_roughness_cutoff", "get_better_ssr_roughness_cutoff");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_trace_far_fade_start", PROPERTY_HINT_RANGE, "0,0.999,0.001"), "set_better_ssr_far_fade_start", "get_better_ssr_far_fade_start");
+
+	ADD_SUBGROUP("Temporal", "better_ssr_temporal_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "better_ssr_temporal_enabled"), "set_better_ssr_temporal_enabled", "is_better_ssr_temporal_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "better_ssr_temporal_hold_last_on_miss"), "set_better_ssr_temporal_hold_last_on_miss", "is_better_ssr_temporal_hold_last_on_miss");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_temporal_weight", PROPERTY_HINT_RANGE, "0,0.999,0.001"), "set_better_ssr_temporal_weight", "get_better_ssr_temporal_weight");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_temporal_miss_decay", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_better_ssr_temporal_miss_decay", "get_better_ssr_temporal_miss_decay");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_temporal_edge_recovery_strength", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_better_ssr_temporal_edge_recovery_strength", "get_better_ssr_temporal_edge_recovery_strength");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_temporal_depth_rejection", PROPERTY_HINT_RANGE, "0.0001,1,0.0001"), "set_better_ssr_temporal_depth_rejection", "get_better_ssr_temporal_depth_rejection");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_temporal_normal_rejection", PROPERTY_HINT_RANGE, "-1,1,0.001"), "set_better_ssr_temporal_normal_rejection", "get_better_ssr_temporal_normal_rejection");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_temporal_motion_response", PROPERTY_HINT_RANGE, "0,4,0.001"), "set_better_ssr_temporal_motion_response", "get_better_ssr_temporal_motion_response");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_temporal_velocity_scale", PROPERTY_HINT_RANGE, "0,4,0.01"), "set_better_ssr_velocity_scale", "get_better_ssr_velocity_scale");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_temporal_clamp_strength", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_better_ssr_temporal_clamp_strength", "get_better_ssr_temporal_clamp_strength");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_temporal_max_frames", PROPERTY_HINT_RANGE, "1,128,1"), "set_better_ssr_temporal_max_frames", "get_better_ssr_temporal_max_frames");
+
+	ADD_SUBGROUP("Roughness Blur", "better_ssr_roughness_");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_roughness_blur_radius", PROPERTY_HINT_RANGE, "0,256,0.5,suffix:px"), "set_better_ssr_roughness_blur_radius", "get_better_ssr_roughness_blur_radius");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "better_ssr_roughness_blur_samples", PROPERTY_HINT_RANGE, "1,64,1"), "set_better_ssr_roughness_blur_samples", "get_better_ssr_roughness_blur_samples");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_roughness_blur_power", PROPERTY_HINT_RANGE, "0.05,4,0.01"), "set_better_ssr_roughness_blur_power", "get_better_ssr_roughness_blur_power");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_roughness_fade_start", PROPERTY_HINT_RANGE, "0,0.998,0.001"), "set_better_ssr_roughness_fade_start", "get_better_ssr_roughness_fade_start");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_roughness_fallback_fade", PROPERTY_HINT_RANGE, "0.001,1,0.001"), "set_better_ssr_fallback_fade", "get_better_ssr_fallback_fade");
+
+	ADD_SUBGROUP("Composite", "better_ssr_composite_");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_composite_intensity", PROPERTY_HINT_RANGE, "0,4,0.01"), "set_better_ssr_intensity", "get_better_ssr_intensity");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_composite_blend_factor", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_better_ssr_blend_factor", "get_better_ssr_blend_factor");
+
+	ADD_SUBGROUP("HDR Safety", "better_ssr_hdr_");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_hdr_max_reflection_luminance", PROPERTY_HINT_RANGE, "0,128,0.1,or_greater"), "set_better_ssr_max_reflection_luminance", "get_better_ssr_max_reflection_luminance");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_hdr_reflection_clamp_knee", PROPERTY_HINT_RANGE, "0,0.999,0.001"), "set_better_ssr_reflection_clamp_knee", "get_better_ssr_reflection_clamp_knee");
+
+	ADD_SUBGROUP("History Reset", "better_ssr_camera_cut_");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_camera_cut_distance", PROPERTY_HINT_RANGE, "0,1000,0.01,suffix:m"), "set_better_ssr_camera_cut_distance", "get_better_ssr_camera_cut_distance");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_camera_cut_angle_degrees", PROPERTY_HINT_RANGE, "0,180,0.1,degrees"), "set_better_ssr_camera_cut_angle_degrees", "get_better_ssr_camera_cut_angle_degrees");
+
+	ADD_SUBGROUP("Source Capture", "better_ssr_source_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "better_ssr_source_exclude_volumetric_fog"), "set_better_ssr_source_exclude_volumetric_fog", "is_better_ssr_source_exclude_volumetric_fog");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "better_ssr_source_fog_min_transmittance", PROPERTY_HINT_RANGE, "0.001,1,0.001"), "set_better_ssr_source_fog_min_transmittance", "get_better_ssr_source_fog_min_transmittance");
+
+	ClassDB::bind_method(D_METHOD("set_ssgi_enabled", "value"), &Environment::set_ssgi_enabled);
+	ClassDB::bind_method(D_METHOD("is_ssgi_enabled"), &Environment::is_ssgi_enabled);
+	ClassDB::bind_method(D_METHOD("set_ssgi_ray_count", "value"), &Environment::set_ssgi_ray_count);
+	ClassDB::bind_method(D_METHOD("get_ssgi_ray_count"), &Environment::get_ssgi_ray_count);
+	ClassDB::bind_method(D_METHOD("set_ssgi_max_steps", "value"), &Environment::set_ssgi_max_steps);
+	ClassDB::bind_method(D_METHOD("get_ssgi_max_steps"), &Environment::get_ssgi_max_steps);
+	ClassDB::bind_method(D_METHOD("set_ssgi_max_distance", "value"), &Environment::set_ssgi_max_distance);
+	ClassDB::bind_method(D_METHOD("get_ssgi_max_distance"), &Environment::get_ssgi_max_distance);
+	ClassDB::bind_method(D_METHOD("set_ssgi_step_length", "value"), &Environment::set_ssgi_step_length);
+	ClassDB::bind_method(D_METHOD("get_ssgi_step_length"), &Environment::get_ssgi_step_length);
+	ClassDB::bind_method(D_METHOD("set_ssgi_thickness", "value"), &Environment::set_ssgi_thickness);
+	ClassDB::bind_method(D_METHOD("get_ssgi_thickness"), &Environment::get_ssgi_thickness);
+	ClassDB::bind_method(D_METHOD("set_ssgi_contact_bias", "value"), &Environment::set_ssgi_contact_bias);
+	ClassDB::bind_method(D_METHOD("get_ssgi_contact_bias"), &Environment::get_ssgi_contact_bias);
+	ClassDB::bind_method(D_METHOD("set_ssgi_edge_fade", "value"), &Environment::set_ssgi_edge_fade);
+	ClassDB::bind_method(D_METHOD("get_ssgi_edge_fade"), &Environment::get_ssgi_edge_fade);
+	ClassDB::bind_method(D_METHOD("set_ssgi_far_fade_start", "value"), &Environment::set_ssgi_far_fade_start);
+	ClassDB::bind_method(D_METHOD("get_ssgi_far_fade_start"), &Environment::get_ssgi_far_fade_start);
+	ClassDB::bind_method(D_METHOD("set_ssgi_bounce_clamp", "value"), &Environment::set_ssgi_bounce_clamp);
+	ClassDB::bind_method(D_METHOD("get_ssgi_bounce_clamp"), &Environment::get_ssgi_bounce_clamp);
+	ClassDB::bind_method(D_METHOD("set_ssgi_environment_contribution", "value"), &Environment::set_ssgi_environment_contribution);
+	ClassDB::bind_method(D_METHOD("get_ssgi_environment_contribution"), &Environment::get_ssgi_environment_contribution);
+	ClassDB::bind_method(D_METHOD("set_ssgi_emission_contribution", "value"), &Environment::set_ssgi_emission_contribution);
+	ClassDB::bind_method(D_METHOD("get_ssgi_emission_contribution"), &Environment::get_ssgi_emission_contribution);
+	ClassDB::bind_method(D_METHOD("set_ssgi_hit_reprojection_enabled", "value"), &Environment::set_ssgi_hit_reprojection_enabled);
+	ClassDB::bind_method(D_METHOD("is_ssgi_hit_reprojection_enabled"), &Environment::is_ssgi_hit_reprojection_enabled);
+	ClassDB::bind_method(D_METHOD("set_ssgi_hit_velocity_scale", "value"), &Environment::set_ssgi_hit_velocity_scale);
+	ClassDB::bind_method(D_METHOD("get_ssgi_hit_velocity_scale"), &Environment::get_ssgi_hit_velocity_scale);
+	ClassDB::bind_method(D_METHOD("set_ssgi_hit_depth_rejection", "value"), &Environment::set_ssgi_hit_depth_rejection);
+	ClassDB::bind_method(D_METHOD("get_ssgi_hit_depth_rejection"), &Environment::get_ssgi_hit_depth_rejection);
+	ClassDB::bind_method(D_METHOD("set_ssgi_hit_normal_rejection", "value"), &Environment::set_ssgi_hit_normal_rejection);
+	ClassDB::bind_method(D_METHOD("get_ssgi_hit_normal_rejection"), &Environment::get_ssgi_hit_normal_rejection);
+	ClassDB::bind_method(D_METHOD("set_ssgi_radiance_mip", "value"), &Environment::set_ssgi_radiance_mip);
+	ClassDB::bind_method(D_METHOD("get_ssgi_radiance_mip"), &Environment::get_ssgi_radiance_mip);
+	ClassDB::bind_method(D_METHOD("set_ssgi_current_frame_fallback", "value"), &Environment::set_ssgi_current_frame_fallback);
+	ClassDB::bind_method(D_METHOD("is_ssgi_current_frame_fallback"), &Environment::is_ssgi_current_frame_fallback);
+	ClassDB::bind_method(D_METHOD("set_ssgi_prefilter_enabled", "value"), &Environment::set_ssgi_prefilter_enabled);
+	ClassDB::bind_method(D_METHOD("is_ssgi_prefilter_enabled"), &Environment::is_ssgi_prefilter_enabled);
+	ClassDB::bind_method(D_METHOD("set_ssgi_prefilter_radius", "value"), &Environment::set_ssgi_prefilter_radius);
+	ClassDB::bind_method(D_METHOD("get_ssgi_prefilter_radius"), &Environment::get_ssgi_prefilter_radius);
+	ClassDB::bind_method(D_METHOD("set_ssgi_prefilter_strength", "value"), &Environment::set_ssgi_prefilter_strength);
+	ClassDB::bind_method(D_METHOD("get_ssgi_prefilter_strength"), &Environment::get_ssgi_prefilter_strength);
+	ClassDB::bind_method(D_METHOD("set_ssgi_prefilter_depth_sigma", "value"), &Environment::set_ssgi_prefilter_depth_sigma);
+	ClassDB::bind_method(D_METHOD("get_ssgi_prefilter_depth_sigma"), &Environment::get_ssgi_prefilter_depth_sigma);
+	ClassDB::bind_method(D_METHOD("set_ssgi_prefilter_normal_power", "value"), &Environment::set_ssgi_prefilter_normal_power);
+	ClassDB::bind_method(D_METHOD("get_ssgi_prefilter_normal_power"), &Environment::get_ssgi_prefilter_normal_power);
+	ClassDB::bind_method(D_METHOD("set_ssgi_prefilter_roughness_response", "value"), &Environment::set_ssgi_prefilter_roughness_response);
+	ClassDB::bind_method(D_METHOD("get_ssgi_prefilter_roughness_response"), &Environment::get_ssgi_prefilter_roughness_response);
+	ClassDB::bind_method(D_METHOD("set_ssgi_temporal_enabled", "value"), &Environment::set_ssgi_temporal_enabled);
+	ClassDB::bind_method(D_METHOD("is_ssgi_temporal_enabled"), &Environment::is_ssgi_temporal_enabled);
+	ClassDB::bind_method(D_METHOD("set_ssgi_temporal_hold_last_on_miss", "value"), &Environment::set_ssgi_temporal_hold_last_on_miss);
+	ClassDB::bind_method(D_METHOD("is_ssgi_temporal_hold_last_on_miss"), &Environment::is_ssgi_temporal_hold_last_on_miss);
+	ClassDB::bind_method(D_METHOD("set_ssgi_temporal_soft_invalid_hold", "value"), &Environment::set_ssgi_temporal_soft_invalid_hold);
+	ClassDB::bind_method(D_METHOD("is_ssgi_temporal_soft_invalid_hold"), &Environment::is_ssgi_temporal_soft_invalid_hold);
+	ClassDB::bind_method(D_METHOD("set_ssgi_history_weight", "value"), &Environment::set_ssgi_history_weight);
+	ClassDB::bind_method(D_METHOD("get_ssgi_history_weight"), &Environment::get_ssgi_history_weight);
+	ClassDB::bind_method(D_METHOD("set_ssgi_static_history_weight", "value"), &Environment::set_ssgi_static_history_weight);
+	ClassDB::bind_method(D_METHOD("get_ssgi_static_history_weight"), &Environment::get_ssgi_static_history_weight);
+	ClassDB::bind_method(D_METHOD("set_ssgi_miss_decay", "value"), &Environment::set_ssgi_miss_decay);
+	ClassDB::bind_method(D_METHOD("get_ssgi_miss_decay"), &Environment::get_ssgi_miss_decay);
+	ClassDB::bind_method(D_METHOD("set_ssgi_depth_rejection", "value"), &Environment::set_ssgi_depth_rejection);
+	ClassDB::bind_method(D_METHOD("get_ssgi_depth_rejection"), &Environment::get_ssgi_depth_rejection);
+	ClassDB::bind_method(D_METHOD("set_ssgi_normal_rejection", "value"), &Environment::set_ssgi_normal_rejection);
+	ClassDB::bind_method(D_METHOD("get_ssgi_normal_rejection"), &Environment::get_ssgi_normal_rejection);
+	ClassDB::bind_method(D_METHOD("set_ssgi_roughness_rejection", "value"), &Environment::set_ssgi_roughness_rejection);
+	ClassDB::bind_method(D_METHOD("get_ssgi_roughness_rejection"), &Environment::get_ssgi_roughness_rejection);
+	ClassDB::bind_method(D_METHOD("set_ssgi_motion_response", "value"), &Environment::set_ssgi_motion_response);
+	ClassDB::bind_method(D_METHOD("get_ssgi_motion_response"), &Environment::get_ssgi_motion_response);
+	ClassDB::bind_method(D_METHOD("set_ssgi_velocity_scale", "value"), &Environment::set_ssgi_velocity_scale);
+	ClassDB::bind_method(D_METHOD("get_ssgi_velocity_scale"), &Environment::get_ssgi_velocity_scale);
+	ClassDB::bind_method(D_METHOD("set_ssgi_max_history_frames", "value"), &Environment::set_ssgi_max_history_frames);
+	ClassDB::bind_method(D_METHOD("get_ssgi_max_history_frames"), &Environment::get_ssgi_max_history_frames);
+	ClassDB::bind_method(D_METHOD("set_ssgi_variance_clip_gamma", "value"), &Environment::set_ssgi_variance_clip_gamma);
+	ClassDB::bind_method(D_METHOD("get_ssgi_variance_clip_gamma"), &Environment::get_ssgi_variance_clip_gamma);
+	ClassDB::bind_method(D_METHOD("set_ssgi_motion_history_floor", "value"), &Environment::set_ssgi_motion_history_floor);
+	ClassDB::bind_method(D_METHOD("get_ssgi_motion_history_floor"), &Environment::get_ssgi_motion_history_floor);
+	ClassDB::bind_method(D_METHOD("set_ssgi_motion_history_weight", "value"), &Environment::set_ssgi_motion_history_weight);
+	ClassDB::bind_method(D_METHOD("get_ssgi_motion_history_weight"), &Environment::get_ssgi_motion_history_weight);
+	ClassDB::bind_method(D_METHOD("set_ssgi_history_ramp_frames", "value"), &Environment::set_ssgi_history_ramp_frames);
+	ClassDB::bind_method(D_METHOD("get_ssgi_history_ramp_frames"), &Environment::get_ssgi_history_ramp_frames);
+	ClassDB::bind_method(D_METHOD("set_ssgi_motion_start_pixels", "value"), &Environment::set_ssgi_motion_start_pixels);
+	ClassDB::bind_method(D_METHOD("get_ssgi_motion_start_pixels"), &Environment::get_ssgi_motion_start_pixels);
+	ClassDB::bind_method(D_METHOD("set_ssgi_motion_full_pixels", "value"), &Environment::set_ssgi_motion_full_pixels);
+	ClassDB::bind_method(D_METHOD("get_ssgi_motion_full_pixels"), &Environment::get_ssgi_motion_full_pixels);
+	ClassDB::bind_method(D_METHOD("set_ssgi_motion_clip_relaxation", "value"), &Environment::set_ssgi_motion_clip_relaxation);
+	ClassDB::bind_method(D_METHOD("get_ssgi_motion_clip_relaxation"), &Environment::get_ssgi_motion_clip_relaxation);
+	ClassDB::bind_method(D_METHOD("set_ssgi_history_search_radius", "value"), &Environment::set_ssgi_history_search_radius);
+	ClassDB::bind_method(D_METHOD("get_ssgi_history_search_radius"), &Environment::get_ssgi_history_search_radius);
+	ClassDB::bind_method(D_METHOD("set_ssgi_bootstrap_enabled", "value"), &Environment::set_ssgi_bootstrap_enabled);
+	ClassDB::bind_method(D_METHOD("is_ssgi_bootstrap_enabled"), &Environment::is_ssgi_bootstrap_enabled);
+	ClassDB::bind_method(D_METHOD("set_ssgi_bootstrap_initial_current_weight", "value"), &Environment::set_ssgi_bootstrap_initial_current_weight);
+	ClassDB::bind_method(D_METHOD("get_ssgi_bootstrap_initial_current_weight"), &Environment::get_ssgi_bootstrap_initial_current_weight);
+	ClassDB::bind_method(D_METHOD("set_ssgi_bootstrap_emissive_clamp", "value"), &Environment::set_ssgi_bootstrap_emissive_clamp);
+	ClassDB::bind_method(D_METHOD("get_ssgi_bootstrap_emissive_clamp"), &Environment::get_ssgi_bootstrap_emissive_clamp);
+	ClassDB::bind_method(D_METHOD("set_ssgi_bootstrap_frames", "value"), &Environment::set_ssgi_bootstrap_frames);
+	ClassDB::bind_method(D_METHOD("get_ssgi_bootstrap_frames"), &Environment::get_ssgi_bootstrap_frames);
+	ClassDB::bind_method(D_METHOD("set_ssgi_denoise_iterations", "value"), &Environment::set_ssgi_denoise_iterations);
+	ClassDB::bind_method(D_METHOD("get_ssgi_denoise_iterations"), &Environment::get_ssgi_denoise_iterations);
+	ClassDB::bind_method(D_METHOD("set_ssgi_denoise_depth_sigma", "value"), &Environment::set_ssgi_denoise_depth_sigma);
+	ClassDB::bind_method(D_METHOD("get_ssgi_denoise_depth_sigma"), &Environment::get_ssgi_denoise_depth_sigma);
+	ClassDB::bind_method(D_METHOD("set_ssgi_denoise_normal_power", "value"), &Environment::set_ssgi_denoise_normal_power);
+	ClassDB::bind_method(D_METHOD("get_ssgi_denoise_normal_power"), &Environment::get_ssgi_denoise_normal_power);
+	ClassDB::bind_method(D_METHOD("set_ssgi_denoise_luminance_sigma", "value"), &Environment::set_ssgi_denoise_luminance_sigma);
+	ClassDB::bind_method(D_METHOD("get_ssgi_denoise_luminance_sigma"), &Environment::get_ssgi_denoise_luminance_sigma);
+	ClassDB::bind_method(D_METHOD("set_ssgi_denoise_roughness_response", "value"), &Environment::set_ssgi_denoise_roughness_response);
+	ClassDB::bind_method(D_METHOD("get_ssgi_denoise_roughness_response"), &Environment::get_ssgi_denoise_roughness_response);
+	ClassDB::bind_method(D_METHOD("set_ssgi_denoise_strength", "value"), &Environment::set_ssgi_denoise_strength);
+	ClassDB::bind_method(D_METHOD("get_ssgi_denoise_strength"), &Environment::get_ssgi_denoise_strength);
+	ClassDB::bind_method(D_METHOD("set_ssgi_second_temporal_enabled", "value"), &Environment::set_ssgi_second_temporal_enabled);
+	ClassDB::bind_method(D_METHOD("is_ssgi_second_temporal_enabled"), &Environment::is_ssgi_second_temporal_enabled);
+	ClassDB::bind_method(D_METHOD("set_ssgi_second_hold_last_on_miss", "value"), &Environment::set_ssgi_second_hold_last_on_miss);
+	ClassDB::bind_method(D_METHOD("is_ssgi_second_hold_last_on_miss"), &Environment::is_ssgi_second_hold_last_on_miss);
+	ClassDB::bind_method(D_METHOD("set_ssgi_second_history_weight", "value"), &Environment::set_ssgi_second_history_weight);
+	ClassDB::bind_method(D_METHOD("get_ssgi_second_history_weight"), &Environment::get_ssgi_second_history_weight);
+	ClassDB::bind_method(D_METHOD("set_ssgi_second_miss_decay", "value"), &Environment::set_ssgi_second_miss_decay);
+	ClassDB::bind_method(D_METHOD("get_ssgi_second_miss_decay"), &Environment::get_ssgi_second_miss_decay);
+	ClassDB::bind_method(D_METHOD("set_ssgi_second_low_frequency_mode", "value"), &Environment::set_ssgi_second_low_frequency_mode);
+	ClassDB::bind_method(D_METHOD("is_ssgi_second_low_frequency_mode"), &Environment::is_ssgi_second_low_frequency_mode);
+	ClassDB::bind_method(D_METHOD("set_ssgi_second_change_threshold", "value"), &Environment::set_ssgi_second_change_threshold);
+	ClassDB::bind_method(D_METHOD("get_ssgi_second_change_threshold"), &Environment::get_ssgi_second_change_threshold);
+	ClassDB::bind_method(D_METHOD("set_ssgi_ao_enabled", "value"), &Environment::set_ssgi_ao_enabled);
+	ClassDB::bind_method(D_METHOD("is_ssgi_ao_enabled"), &Environment::is_ssgi_ao_enabled);
+	ClassDB::bind_method(D_METHOD("set_ssgi_ao_radius", "value"), &Environment::set_ssgi_ao_radius);
+	ClassDB::bind_method(D_METHOD("get_ssgi_ao_radius"), &Environment::get_ssgi_ao_radius);
+	ClassDB::bind_method(D_METHOD("set_ssgi_ao_strength", "value"), &Environment::set_ssgi_ao_strength);
+	ClassDB::bind_method(D_METHOD("get_ssgi_ao_strength"), &Environment::get_ssgi_ao_strength);
+	ClassDB::bind_method(D_METHOD("set_ssgi_ao_existing_light_influence", "value"), &Environment::set_ssgi_ao_existing_light_influence);
+	ClassDB::bind_method(D_METHOD("get_ssgi_ao_existing_light_influence"), &Environment::get_ssgi_ao_existing_light_influence);
+	ClassDB::bind_method(D_METHOD("set_ssgi_intensity", "value"), &Environment::set_ssgi_intensity);
+	ClassDB::bind_method(D_METHOD("get_ssgi_intensity"), &Environment::get_ssgi_intensity);
+	ClassDB::bind_method(D_METHOD("set_ssgi_max_added_luminance", "value"), &Environment::set_ssgi_max_added_luminance);
+	ClassDB::bind_method(D_METHOD("get_ssgi_max_added_luminance"), &Environment::get_ssgi_max_added_luminance);
+	ClassDB::bind_method(D_METHOD("set_ssgi_indirect_saturation", "value"), &Environment::set_ssgi_indirect_saturation);
+	ClassDB::bind_method(D_METHOD("get_ssgi_indirect_saturation"), &Environment::get_ssgi_indirect_saturation);
+	ClassDB::bind_method(D_METHOD("set_ssgi_material_ao_strength", "value"), &Environment::set_ssgi_material_ao_strength);
+	ClassDB::bind_method(D_METHOD("get_ssgi_material_ao_strength"), &Environment::get_ssgi_material_ao_strength);
+	ClassDB::bind_method(D_METHOD("set_ssgi_camera_cut_distance", "value"), &Environment::set_ssgi_camera_cut_distance);
+	ClassDB::bind_method(D_METHOD("get_ssgi_camera_cut_distance"), &Environment::get_ssgi_camera_cut_distance);
+	ClassDB::bind_method(D_METHOD("set_ssgi_camera_cut_angle_degrees", "value"), &Environment::set_ssgi_camera_cut_angle_degrees);
+	ClassDB::bind_method(D_METHOD("get_ssgi_camera_cut_angle_degrees"), &Environment::get_ssgi_camera_cut_angle_degrees);
+	ClassDB::bind_method(D_METHOD("set_ssgi_debug_view", "value"), &Environment::set_ssgi_debug_view);
+	ClassDB::bind_method(D_METHOD("get_ssgi_debug_view"), &Environment::get_ssgi_debug_view);
+
+	ADD_GROUP("SSGI", "ssgi_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ssgi_enabled", PROPERTY_HINT_GROUP_ENABLE), "set_ssgi_enabled", "is_ssgi_enabled");
+	ADD_SUBGROUP("Trace", "ssgi_trace_");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "ssgi_trace_ray_count", PROPERTY_HINT_RANGE, "1,8,1"), "set_ssgi_ray_count", "get_ssgi_ray_count");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "ssgi_trace_max_steps", PROPERTY_HINT_RANGE, "4,128,1"), "set_ssgi_max_steps", "get_ssgi_max_steps");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_trace_max_distance", PROPERTY_HINT_RANGE, "0.1,1000,0.1,suffix:m"), "set_ssgi_max_distance", "get_ssgi_max_distance");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_trace_step_length", PROPERTY_HINT_RANGE, "0.01,10,0.01,suffix:m"), "set_ssgi_step_length", "get_ssgi_step_length");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_trace_thickness", PROPERTY_HINT_RANGE, "0.001,10,0.001,suffix:m"), "set_ssgi_thickness", "get_ssgi_thickness");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_trace_contact_bias", PROPERTY_HINT_RANGE, "0,2,0.001,suffix:m"), "set_ssgi_contact_bias", "get_ssgi_contact_bias");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_trace_edge_fade", PROPERTY_HINT_RANGE, "0.001,0.5,0.001"), "set_ssgi_edge_fade", "get_ssgi_edge_fade");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_trace_far_fade_start", PROPERTY_HINT_RANGE, "0,0.99,0.001"), "set_ssgi_far_fade_start", "get_ssgi_far_fade_start");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_trace_bounce_clamp", PROPERTY_HINT_RANGE, "0.01,128,0.01"), "set_ssgi_bounce_clamp", "get_ssgi_bounce_clamp");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_trace_environment_contribution", PROPERTY_HINT_RANGE, "0,2,0.01"), "set_ssgi_environment_contribution", "get_ssgi_environment_contribution");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_trace_emission_contribution", PROPERTY_HINT_RANGE, "0,2,0.01"), "set_ssgi_emission_contribution", "get_ssgi_emission_contribution");
+	ADD_SUBGROUP("Hit Radiance Reprojection", "ssgi_hit_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ssgi_hit_reprojection_enabled"), "set_ssgi_hit_reprojection_enabled", "is_ssgi_hit_reprojection_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_hit_velocity_scale", PROPERTY_HINT_RANGE, "-4,4,0.01"), "set_ssgi_hit_velocity_scale", "get_ssgi_hit_velocity_scale");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_hit_depth_rejection", PROPERTY_HINT_RANGE, "0.0001,1,0.0001"), "set_ssgi_hit_depth_rejection", "get_ssgi_hit_depth_rejection");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_hit_normal_rejection", PROPERTY_HINT_RANGE, "-1,1,0.001"), "set_ssgi_hit_normal_rejection", "get_ssgi_hit_normal_rejection");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_hit_radiance_mip", PROPERTY_HINT_RANGE, "0,8,0.1"), "set_ssgi_radiance_mip", "get_ssgi_radiance_mip");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ssgi_hit_current_frame_fallback"), "set_ssgi_current_frame_fallback", "is_ssgi_current_frame_fallback");
+	ADD_SUBGROUP("Prefilter Before Temporal", "ssgi_prefilter_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ssgi_prefilter_enabled"), "set_ssgi_prefilter_enabled", "is_ssgi_prefilter_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "ssgi_prefilter_radius", PROPERTY_HINT_RANGE, "0,3,1,suffix:px"), "set_ssgi_prefilter_radius", "get_ssgi_prefilter_radius");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_prefilter_strength", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_ssgi_prefilter_strength", "get_ssgi_prefilter_strength");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_prefilter_depth_sigma", PROPERTY_HINT_RANGE, "0.0001,1,0.0001"), "set_ssgi_prefilter_depth_sigma", "get_ssgi_prefilter_depth_sigma");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_prefilter_normal_power", PROPERTY_HINT_RANGE, "1,256,1"), "set_ssgi_prefilter_normal_power", "get_ssgi_prefilter_normal_power");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_prefilter_roughness_response", PROPERTY_HINT_RANGE, "0,64,0.1"), "set_ssgi_prefilter_roughness_response", "get_ssgi_prefilter_roughness_response");
+	ADD_SUBGROUP("Receiver Temporal", "ssgi_temporal_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ssgi_temporal_enabled"), "set_ssgi_temporal_enabled", "is_ssgi_temporal_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ssgi_temporal_hold_last_on_miss"), "set_ssgi_temporal_hold_last_on_miss", "is_ssgi_temporal_hold_last_on_miss");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ssgi_temporal_soft_invalid_hold"), "set_ssgi_temporal_soft_invalid_hold", "is_ssgi_temporal_soft_invalid_hold");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_temporal_static_history_weight", PROPERTY_HINT_RANGE, "0,0.999,0.001"), "set_ssgi_static_history_weight", "get_ssgi_static_history_weight");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_temporal_history_weight", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE | PROPERTY_USAGE_INTERNAL), "set_ssgi_history_weight", "get_ssgi_history_weight");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_temporal_miss_decay", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_ssgi_miss_decay", "get_ssgi_miss_decay");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_temporal_depth_rejection", PROPERTY_HINT_RANGE, "0.0001,1,0.0001"), "set_ssgi_depth_rejection", "get_ssgi_depth_rejection");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_temporal_normal_rejection", PROPERTY_HINT_RANGE, "-1,1,0.001"), "set_ssgi_normal_rejection", "get_ssgi_normal_rejection");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_temporal_roughness_rejection", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_ssgi_roughness_rejection", "get_ssgi_roughness_rejection");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_temporal_velocity_scale", PROPERTY_HINT_RANGE, "-4,4,0.01"), "set_ssgi_velocity_scale", "get_ssgi_velocity_scale");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_temporal_max_history_frames", PROPERTY_HINT_RANGE, "1,128,1"), "set_ssgi_max_history_frames", "get_ssgi_max_history_frames");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_temporal_variance_clip_gamma", PROPERTY_HINT_RANGE, "0.1,8,0.01"), "set_ssgi_variance_clip_gamma", "get_ssgi_variance_clip_gamma");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_temporal_motion_history_weight", PROPERTY_HINT_RANGE, "0,0.999,0.001"), "set_ssgi_motion_history_weight", "get_ssgi_motion_history_weight");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_temporal_motion_history_floor", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE | PROPERTY_USAGE_INTERNAL), "set_ssgi_motion_history_floor", "get_ssgi_motion_history_floor");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_temporal_history_ramp_frames", PROPERTY_HINT_RANGE, "1,128,1,suffix:frames"), "set_ssgi_history_ramp_frames", "get_ssgi_history_ramp_frames");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_temporal_motion_start_pixels", PROPERTY_HINT_RANGE, "0,64,0.05,suffix:px"), "set_ssgi_motion_start_pixels", "get_ssgi_motion_start_pixels");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_temporal_motion_full_pixels", PROPERTY_HINT_RANGE, "0.01,128,0.05,suffix:px"), "set_ssgi_motion_full_pixels", "get_ssgi_motion_full_pixels");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_temporal_motion_clip_relaxation", PROPERTY_HINT_RANGE, "1,16,0.1"), "set_ssgi_motion_clip_relaxation", "get_ssgi_motion_clip_relaxation");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "ssgi_temporal_history_search_radius", PROPERTY_HINT_RANGE, "0,2,1,suffix:px"), "set_ssgi_history_search_radius", "get_ssgi_history_search_radius");
+	ADD_SUBGROUP("Disocclusion Bootstrap", "ssgi_bootstrap_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ssgi_bootstrap_enabled"), "set_ssgi_bootstrap_enabled", "is_ssgi_bootstrap_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_bootstrap_initial_current_weight", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_ssgi_bootstrap_initial_current_weight", "get_ssgi_bootstrap_initial_current_weight");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_bootstrap_emissive_clamp", PROPERTY_HINT_RANGE, "1,16,0.1"), "set_ssgi_bootstrap_emissive_clamp", "get_ssgi_bootstrap_emissive_clamp");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_bootstrap_frames", PROPERTY_HINT_RANGE, "1,64,1,suffix:frames"), "set_ssgi_bootstrap_frames", "get_ssgi_bootstrap_frames");
+	ADD_SUBGROUP("Spatial Denoise", "ssgi_denoise_");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "ssgi_denoise_iterations", PROPERTY_HINT_RANGE, "0,5,1"), "set_ssgi_denoise_iterations", "get_ssgi_denoise_iterations");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_denoise_depth_sigma", PROPERTY_HINT_RANGE, "0.0001,1,0.0001"), "set_ssgi_denoise_depth_sigma", "get_ssgi_denoise_depth_sigma");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_denoise_normal_power", PROPERTY_HINT_RANGE, "1,256,1"), "set_ssgi_denoise_normal_power", "get_ssgi_denoise_normal_power");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_denoise_luminance_sigma", PROPERTY_HINT_RANGE, "0.01,16,0.01"), "set_ssgi_denoise_luminance_sigma", "get_ssgi_denoise_luminance_sigma");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_denoise_roughness_response", PROPERTY_HINT_RANGE, "0,64,0.1"), "set_ssgi_denoise_roughness_response", "get_ssgi_denoise_roughness_response");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_denoise_strength", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_ssgi_denoise_strength", "get_ssgi_denoise_strength");
+	ADD_SUBGROUP("Second Temporal", "ssgi_second_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ssgi_second_temporal_enabled"), "set_ssgi_second_temporal_enabled", "is_ssgi_second_temporal_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ssgi_second_hold_last_on_miss"), "set_ssgi_second_hold_last_on_miss", "is_ssgi_second_hold_last_on_miss");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_second_history_weight", PROPERTY_HINT_RANGE, "0,0.999,0.001"), "set_ssgi_second_history_weight", "get_ssgi_second_history_weight");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_second_miss_decay", PROPERTY_HINT_RANGE, "0,0.999,0.001"), "set_ssgi_second_miss_decay", "get_ssgi_second_miss_decay");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ssgi_second_low_frequency_mode"), "set_ssgi_second_low_frequency_mode", "is_ssgi_second_low_frequency_mode");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_second_change_threshold", PROPERTY_HINT_RANGE, "0.01,4,0.01"), "set_ssgi_second_change_threshold", "get_ssgi_second_change_threshold");
+	ADD_SUBGROUP("Indirect Visibility AO", "ssgi_ao_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ssgi_ao_enabled"), "set_ssgi_ao_enabled", "is_ssgi_ao_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_ao_radius", PROPERTY_HINT_RANGE, "0.01,16,0.01,suffix:m"), "set_ssgi_ao_radius", "get_ssgi_ao_radius");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_ao_strength", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_ssgi_ao_strength", "get_ssgi_ao_strength");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_ao_existing_light_influence", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_ssgi_ao_existing_light_influence", "get_ssgi_ao_existing_light_influence");
+	ADD_SUBGROUP("Composite", "ssgi_composite_");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_composite_intensity", PROPERTY_HINT_RANGE, "0,8,0.01"), "set_ssgi_intensity", "get_ssgi_intensity");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_composite_max_added_luminance", PROPERTY_HINT_RANGE, "0.01,128,0.01"), "set_ssgi_max_added_luminance", "get_ssgi_max_added_luminance");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_composite_indirect_saturation", PROPERTY_HINT_RANGE, "0,4,0.01"), "set_ssgi_indirect_saturation", "get_ssgi_indirect_saturation");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_composite_material_ao_strength", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_ssgi_material_ao_strength", "get_ssgi_material_ao_strength");
+	ADD_SUBGROUP("History Reset", "ssgi_camera_cut_");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_camera_cut_distance", PROPERTY_HINT_RANGE, "0,1000,0.01,suffix:m"), "set_ssgi_camera_cut_distance", "get_ssgi_camera_cut_distance");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssgi_camera_cut_angle_degrees", PROPERTY_HINT_RANGE, "0,180,0.1,degrees"), "set_ssgi_camera_cut_angle_degrees", "get_ssgi_camera_cut_angle_degrees");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "ssgi_debug_view", PROPERTY_HINT_ENUM, "Final,Hit Mask,Hit Distance,Raw Radiance,Raw Visibility,Prefiltered,Receiver Temporal,History Length,Spatial Denoised,Second Temporal,Final Visibility,AO Removed Light,Albedo,Roughness,Metallic,Bootstrap Mask,Bootstrap Seed"), "set_ssgi_debug_view", "get_ssgi_debug_view");
+
+
+	// Contact shadows
+	ClassDB::bind_method(D_METHOD("set_contact_shadows_enabled", "enabled"), &Environment::set_contact_shadows_enabled);
+	ClassDB::bind_method(D_METHOD("is_contact_shadows_enabled"), &Environment::is_contact_shadows_enabled);
+	ClassDB::bind_method(D_METHOD("set_contact_shadows_max_lights", "count"), &Environment::set_contact_shadows_max_lights);
+	ClassDB::bind_method(D_METHOD("get_contact_shadows_max_lights"), &Environment::get_contact_shadows_max_lights);
+	ClassDB::bind_method(D_METHOD("set_contact_shadows_length", "length"), &Environment::set_contact_shadows_length);
+	ClassDB::bind_method(D_METHOD("get_contact_shadows_length"), &Environment::get_contact_shadows_length);
+	ClassDB::bind_method(D_METHOD("set_contact_shadows_max_distance", "distance"), &Environment::set_contact_shadows_max_distance);
+	ClassDB::bind_method(D_METHOD("get_contact_shadows_max_distance"), &Environment::get_contact_shadows_max_distance);
+	ClassDB::bind_method(D_METHOD("set_contact_shadows_fade_distance", "distance"), &Environment::set_contact_shadows_fade_distance);
+	ClassDB::bind_method(D_METHOD("get_contact_shadows_fade_distance"), &Environment::get_contact_shadows_fade_distance);
+	ClassDB::bind_method(D_METHOD("set_contact_shadows_opacity", "opacity"), &Environment::set_contact_shadows_opacity);
+	ClassDB::bind_method(D_METHOD("get_contact_shadows_opacity"), &Environment::get_contact_shadows_opacity);
+	ClassDB::bind_method(D_METHOD("set_contact_shadows_bias", "bias"), &Environment::set_contact_shadows_bias);
+	ClassDB::bind_method(D_METHOD("get_contact_shadows_bias"), &Environment::get_contact_shadows_bias);
+	ClassDB::bind_method(D_METHOD("set_contact_shadows_thickness", "thickness"), &Environment::set_contact_shadows_thickness);
+	ClassDB::bind_method(D_METHOD("get_contact_shadows_thickness"), &Environment::get_contact_shadows_thickness);
+	ClassDB::bind_method(D_METHOD("set_contact_shadows_step_count", "steps"), &Environment::set_contact_shadows_step_count);
+	ClassDB::bind_method(D_METHOD("get_contact_shadows_step_count"), &Environment::get_contact_shadows_step_count);
+	ClassDB::bind_method(D_METHOD("set_contact_shadows_filter_enabled", "enabled"), &Environment::set_contact_shadows_filter_enabled);
+	ClassDB::bind_method(D_METHOD("is_contact_shadows_filter_enabled"), &Environment::is_contact_shadows_filter_enabled);
+	ClassDB::bind_method(D_METHOD("set_contact_shadows_filter_radius", "radius"), &Environment::set_contact_shadows_filter_radius);
+	ClassDB::bind_method(D_METHOD("get_contact_shadows_filter_radius"), &Environment::get_contact_shadows_filter_radius);
+	ClassDB::bind_method(D_METHOD("set_contact_shadows_filter_depth_sigma", "sigma"), &Environment::set_contact_shadows_filter_depth_sigma);
+	ClassDB::bind_method(D_METHOD("get_contact_shadows_filter_depth_sigma"), &Environment::get_contact_shadows_filter_depth_sigma);
+	ClassDB::bind_method(D_METHOD("set_contact_shadows_filter_normal_power", "power"), &Environment::set_contact_shadows_filter_normal_power);
+	ClassDB::bind_method(D_METHOD("get_contact_shadows_filter_normal_power"), &Environment::get_contact_shadows_filter_normal_power);
+	ClassDB::bind_method(D_METHOD("set_contact_shadows_edge_fade", "fade"), &Environment::set_contact_shadows_edge_fade);
+	ClassDB::bind_method(D_METHOD("get_contact_shadows_edge_fade"), &Environment::get_contact_shadows_edge_fade);
+
+	ADD_GROUP("Contact Shadows", "contact_shadows_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "contact_shadows_enabled", PROPERTY_HINT_GROUP_ENABLE), "set_contact_shadows_enabled", "is_contact_shadows_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "contact_shadows_max_lights", PROPERTY_HINT_RANGE, "1,8,1"), "set_contact_shadows_max_lights", "get_contact_shadows_max_lights");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "contact_shadows_length", PROPERTY_HINT_RANGE, "0.01,10,0.01,or_greater,suffix:m"), "set_contact_shadows_length", "get_contact_shadows_length");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "contact_shadows_max_distance", PROPERTY_HINT_RANGE, "0.1,500,0.1,or_greater,suffix:m"), "set_contact_shadows_max_distance", "get_contact_shadows_max_distance");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "contact_shadows_fade_distance", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_contact_shadows_fade_distance", "get_contact_shadows_fade_distance");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "contact_shadows_opacity", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_contact_shadows_opacity", "get_contact_shadows_opacity");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "contact_shadows_bias", PROPERTY_HINT_RANGE, "0,0.25,0.001,or_greater,suffix:m"), "set_contact_shadows_bias", "get_contact_shadows_bias");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "contact_shadows_thickness", PROPERTY_HINT_RANGE, "0.001,1,0.001,or_greater,suffix:m"), "set_contact_shadows_thickness", "get_contact_shadows_thickness");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "contact_shadows_step_count", PROPERTY_HINT_RANGE, "4,64,1"), "set_contact_shadows_step_count", "get_contact_shadows_step_count");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "contact_shadows_filter_enabled"), "set_contact_shadows_filter_enabled", "is_contact_shadows_filter_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "contact_shadows_filter_radius", PROPERTY_HINT_RANGE, "0,2,1"), "set_contact_shadows_filter_radius", "get_contact_shadows_filter_radius");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "contact_shadows_filter_depth_sigma", PROPERTY_HINT_RANGE, "0.001,1,0.001,or_greater,suffix:m"), "set_contact_shadows_filter_depth_sigma", "get_contact_shadows_filter_depth_sigma");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "contact_shadows_filter_normal_power", PROPERTY_HINT_RANGE, "1,128,1,or_greater"), "set_contact_shadows_filter_normal_power", "get_contact_shadows_filter_normal_power");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "contact_shadows_edge_fade", PROPERTY_HINT_RANGE, "0,0.25,0.001"), "set_contact_shadows_edge_fade", "get_contact_shadows_edge_fade");
 
 	// SSAO
 	ClassDB::bind_method(D_METHOD("set_ssao_enabled", "enabled"), &Environment::set_ssao_enabled);
@@ -1651,6 +2257,9 @@ Environment::Environment() {
 	_update_ambient_light();
 	_update_tonemap();
 	_update_ssr();
+	_update_better_ssr();
+	_update_ssgi();
+	_update_contact_shadows();
 	_update_ssao();
 	_update_ssil();
 	_update_sdfgi();
@@ -1663,6 +2272,9 @@ Environment::Environment() {
 }
 
 Environment::~Environment() {
+	BetterSSRSettingsRegistry::erase(environment);
+	EnvironmentSSGISettingsRegistry::erase(environment);
+	EnvironmentContactShadowsSettingsRegistry::erase(environment);
 	ERR_FAIL_NULL(RenderingServer::get_singleton());
 	RS::get_singleton()->free_rid(environment);
 }

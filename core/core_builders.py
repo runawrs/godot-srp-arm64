@@ -60,14 +60,32 @@ def encryption_key_builder(target, source, env):
         )
         raise
 
+    import hashlib
+
+    mask = hashlib.sha256(buffer + b":godot-pck-key-mask-v1").digest()
+    obfuscated = bytes(a ^ b for a, b in zip(buffer, mask))
     with methods.generated_wrapper(str(target[0])) as file:
         file.write(
             f"""\
 #include <cstdint>
 
-uint8_t script_encryption_key[32] = {{
-	{methods.format_buffer(buffer, 1)}
-}};"""
+static const uint8_t _script_encryption_key_mask[32] = {{
+	{methods.format_buffer(mask, 1)}
+}};
+static const uint8_t _script_encryption_key_obfuscated[32] = {{
+	{methods.format_buffer(obfuscated, 1)}
+}};
+uint8_t script_encryption_key[32];
+
+static struct _ScriptEncryptionKeyInitializer {{
+	_ScriptEncryptionKeyInitializer() {{
+		volatile const uint8_t *mask = _script_encryption_key_mask;
+		volatile const uint8_t *obfuscated = _script_encryption_key_obfuscated;
+		for (int i = 0; i < 32; i++) {{
+			script_encryption_key[i] = (uint8_t)(obfuscated[i] ^ mask[i]);
+		}}
+	}}
+}} _script_encryption_key_initializer;"""
         )
 
 

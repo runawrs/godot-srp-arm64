@@ -34,6 +34,7 @@
 #include "core/io/file_access.h"
 #include "core/io/file_access_encrypted.h"
 #include "core/io/file_access_pack.h" // PACK_HEADER_MAGIC, PACK_FORMAT_VERSION
+#include "core/io/pck_hardened.h"
 #include "core/object/class_db.h"
 #include "core/version.h"
 
@@ -48,14 +49,14 @@ static int _get_pad(int p_alignment, int p_n) {
 }
 
 void PCKPacker::_bind_methods() {
-	ClassDB::bind_method(D_METHOD("pck_start", "pck_path", "alignment", "key", "encrypt_directory"), &PCKPacker::pck_start, DEFVAL(32), DEFVAL("0000000000000000000000000000000000000000000000000000000000000000"), DEFVAL(false));
+	ClassDB::bind_method(D_METHOD("pck_start", "pck_path", "alignment", "key", "encrypt_directory", "hardened"), &PCKPacker::pck_start, DEFVAL(32), DEFVAL("0000000000000000000000000000000000000000000000000000000000000000"), DEFVAL(false), DEFVAL(false));
 	ClassDB::bind_method(D_METHOD("add_file", "target_path", "source_path", "encrypt"), &PCKPacker::add_file, DEFVAL(false));
 	ClassDB::bind_method(D_METHOD("add_file_from_buffer", "target_path", "data", "encrypt"), &PCKPacker::add_file_from_buffer, DEFVAL(false));
 	ClassDB::bind_method(D_METHOD("add_file_removal", "target_path"), &PCKPacker::add_file_removal);
 	ClassDB::bind_method(D_METHOD("flush", "verbose"), &PCKPacker::flush, DEFVAL(false));
 }
 
-Error PCKPacker::pck_start(const String &p_pck_path, int p_alignment, const String &p_key, bool p_encrypt_directory) {
+Error PCKPacker::pck_start(const String &p_pck_path, int p_alignment, const String &p_key, bool p_encrypt_directory, bool p_hardened) {
 	ERR_FAIL_COND_V_MSG((p_key.is_empty() || !p_key.is_valid_hex_number(false) || p_key.length() != 64), ERR_CANT_CREATE, "Invalid Encryption Key (must be 64 characters long).");
 	ERR_FAIL_COND_V_MSG(p_alignment <= 0, ERR_CANT_CREATE, "Invalid alignment, must be greater then 0.");
 
@@ -85,6 +86,16 @@ Error PCKPacker::pck_start(const String &p_pck_path, int p_alignment, const Stri
 		key.write[i] = v;
 	}
 	enc_dir = p_encrypt_directory;
+	hardened = p_hardened;
+	if (hardened) {
+		ERR_FAIL_COND_V_MSG(PCKHardened::is_zero_key(key.ptr()), ERR_CANT_CREATE, "Hardened PCK requires a non-zero encryption key.");
+		enc_dir = true;
+		pck_salt.resize(PCK_HARDENED_SALT_SIZE);
+		Error salt_err = CryptoCore::generate_random(pck_salt.ptrw(), PCK_HARDENED_SALT_SIZE);
+		ERR_FAIL_COND_V_MSG(salt_err != OK, ERR_CANT_CREATE, "Failed to generate hardened PCK salt.");
+	} else {
+		pck_salt.clear();
+	}
 
 	file = FileAccess::open(p_pck_path, FileAccess::WRITE);
 	ERR_FAIL_COND_V_MSG(file.is_null(), ERR_CANT_CREATE, vformat("Can't open file to write: '%s'.", String(p_pck_path)));
@@ -92,7 +103,7 @@ Error PCKPacker::pck_start(const String &p_pck_path, int p_alignment, const Stri
 	alignment = p_alignment;
 
 	file->store_32(PACK_HEADER_MAGIC);
-	file->store_32(PACK_FORMAT_VERSION);
+	file->store_32(hardened ? PACK_FORMAT_VERSION_V5 : PACK_FORMAT_VERSION);
 	file->store_32(GODOT_VERSION_MAJOR);
 	file->store_32(GODOT_VERSION_MINOR);
 	file->store_32(GODOT_VERSION_PATCH);
@@ -100,6 +111,9 @@ Error PCKPacker::pck_start(const String &p_pck_path, int p_alignment, const Stri
 	uint32_t pack_flags = PACK_REL_FILEBASE;
 	if (enc_dir) {
 		pack_flags |= PACK_DIR_ENCRYPTED;
+	}
+	if (hardened) {
+		pack_flags |= PACK_HARDENED;
 	}
 	file->store_32(pack_flags); // flags
 
@@ -109,8 +123,14 @@ Error PCKPacker::pck_start(const String &p_pck_path, int p_alignment, const Stri
 	dir_base_ofs = file->get_position();
 	file->store_64(0); // Directory offset.
 
-	for (int i = 0; i < 16; i++) {
-		file->store_32(0); // Reserved.
+	if (hardened) {
+		file->store_buffer(pck_salt.ptr(), PCK_HARDENED_SALT_SIZE);
+		uint8_t zero_mac[32] = {};
+		file->store_buffer(zero_mac, 32);
+	} else {
+		for (int i = 0; i < 16; i++) {
+			file->store_32(0); // Reserved.
+		}
 	}
 
 	// Align for first file.
@@ -182,18 +202,38 @@ Error PCKPacker::_add_file(const String &p_target_path, const String &p_source_p
 			pf.md5.write[i] = hash[i];
 		}
 	}
-	pf.encrypted = p_encrypt;
-
 	Ref<FileAccess> ftmp = file;
 
 	Ref<FileAccessEncrypted> fae;
-	if (p_encrypt) {
+	if (hardened) {
+		pf.encrypted = true;
+		pf.file_salt.resize(PCK_HARDENED_FILE_SALT_SIZE);
+		Error err = CryptoCore::generate_random(pf.file_salt.ptrw(), PCK_HARDENED_FILE_SALT_SIZE);
+		ERR_FAIL_COND_V_MSG(err != OK, ERR_CANT_CREATE, "Failed to generate hardened file salt.");
+		uint8_t enc_key[32];
+		uint8_t mac_key[32];
+		PCKHardened::derive_blob_keys(key.ptr(), pck_salt.ptr(), pf.file_salt.ptr(), PCKHardened::DOMAIN_FILE, enc_key, mac_key);
+		Vector<uint8_t> enc_vec;
+		enc_vec.resize(32);
+		memcpy(enc_vec.ptrw(), enc_key, 32);
+		Vector<uint8_t> mac_vec;
+		mac_vec.resize(32);
+		memcpy(mac_vec.ptrw(), mac_key, 32);
+		fae.instantiate();
+		ERR_FAIL_COND_V(fae.is_null(), ERR_CANT_CREATE);
+		Error err_hmac = fae->open_and_parse_hmac(file, enc_vec, mac_vec, FileAccessEncrypted::MODE_WRITE_HMAC_V2);
+		ERR_FAIL_COND_V(err_hmac != OK, ERR_CANT_CREATE);
+		ftmp = fae;
+	} else if (p_encrypt) {
+		pf.encrypted = true;
 		fae.instantiate();
 		ERR_FAIL_COND_V(fae.is_null(), ERR_CANT_CREATE);
 
 		Error err = fae->open_and_parse(file, key, FileAccessEncrypted::MODE_WRITE_AES256, false);
 		ERR_FAIL_COND_V(err != OK, ERR_CANT_CREATE);
 		ftmp = fae;
+	} else {
+		pf.encrypted = false;
 	}
 
 	ftmp->store_buffer(p_data);
@@ -226,6 +266,81 @@ Error PCKPacker::flush(bool p_verbose) {
 	file->seek(dir_base_ofs);
 	file->store_64(dir_offset);
 	file->seek(dir_offset);
+
+	if (hardened) {
+		uint8_t dir_enc_key[32];
+		uint8_t dir_mac_key[32];
+		PCKHardened::derive_blob_keys(key.ptr(), pck_salt.ptr(), nullptr, PCKHardened::DOMAIN_DIRECTORY, dir_enc_key, dir_mac_key);
+		Vector<uint8_t> enc_vec;
+		enc_vec.resize(32);
+		memcpy(enc_vec.ptrw(), dir_enc_key, 32);
+		Vector<uint8_t> mac_vec;
+		mac_vec.resize(32);
+		memcpy(mac_vec.ptrw(), dir_mac_key, 32);
+
+		Ref<FileAccessEncrypted> dir_fae;
+		dir_fae.instantiate();
+		ERR_FAIL_COND_V_MSG(dir_fae.is_null(), ERR_CANT_CREATE, "Can't create hardened directory writer.");
+		Error dir_err = dir_fae->open_and_parse_hmac(file, enc_vec, mac_vec, FileAccessEncrypted::MODE_WRITE_HMAC_V2);
+		ERR_FAIL_COND_V_MSG(dir_err != OK, ERR_CANT_CREATE, "Can't start hardened directory encryption.");
+		Ref<FileAccess> fhead = dir_fae;
+
+		const int file_num = files.size();
+		fhead->store_32(uint32_t(file_num));
+		for (int i = 0; i < file_num; i++) {
+			CharString utf8_string = files[i].path.utf8();
+			uint32_t string_len = uint32_t(utf8_string.length());
+			fhead->store_32(string_len);
+			if (string_len > 0) {
+				fhead->store_buffer((const uint8_t *)utf8_string.get_data(), string_len);
+			}
+			fhead->store_64(files[i].ofs - file_base);
+			fhead->store_64(files[i].size);
+			fhead->store_buffer(files[i].md5.ptr(), 16);
+			uint8_t file_salt[PCK_HARDENED_FILE_SALT_SIZE] = {};
+			if (files[i].file_salt.size() == PCK_HARDENED_FILE_SALT_SIZE) {
+				memcpy(file_salt, files[i].file_salt.ptr(), PCK_HARDENED_FILE_SALT_SIZE);
+			}
+			fhead->store_buffer(file_salt, PCK_HARDENED_FILE_SALT_SIZE);
+			uint32_t flags = 0;
+			if (files[i].encrypted) {
+				flags |= PACK_FILE_ENCRYPTED;
+			}
+			if (files[i].removal) {
+				flags |= PACK_FILE_REMOVAL;
+			}
+			fhead->store_32(flags);
+
+			if (p_verbose) {
+				print_line(vformat("[%d/%d - %d%%] PCKPacker flush: %s -> %s", i + 1, file_num, float(i + 1) / file_num * 100, files[i].src_path, files[i].path));
+			}
+		}
+
+		fhead.unref();
+		dir_fae.unref();
+
+		uint8_t header[PCK_HARDENED_HEADER_SIZE] = {};
+		PCKHardened::write_u32(header + 0, PACK_HEADER_MAGIC);
+		PCKHardened::write_u32(header + 4, PACK_FORMAT_VERSION_V5);
+		PCKHardened::write_u32(header + 8, GODOT_VERSION_MAJOR);
+		PCKHardened::write_u32(header + 12, GODOT_VERSION_MINOR);
+		PCKHardened::write_u32(header + 16, GODOT_VERSION_PATCH);
+		PCKHardened::write_u32(header + 20, PACK_REL_FILEBASE | PACK_DIR_ENCRYPTED | PACK_HARDENED);
+		PCKHardened::write_u64(header + 24, file_base);
+		PCKHardened::write_u64(header + 32, dir_offset);
+		memcpy(header + 40, pck_salt.ptr(), PCK_HARDENED_SALT_SIZE);
+		uint8_t header_key[32];
+		PCKHardened::derive_header_key(key.ptr(), header + 40, header_key);
+		uint8_t mac[32];
+		PCKHardened::compute_header_mac(header_key, header, PCK_HARDENED_HEADER_PREFIX_SIZE, mac);
+		memcpy(header + PCK_HARDENED_HEADER_PREFIX_SIZE, mac, 32);
+		file->seek(0);
+		file->store_buffer(header, PCK_HARDENED_HEADER_SIZE);
+
+		file.unref();
+		hardened = false;
+		return OK;
+	}
 
 	file->store_32(uint32_t(files.size()));
 

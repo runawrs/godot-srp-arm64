@@ -34,8 +34,11 @@
 #include "servers/rendering/multi_uma_buffer.h"
 #include "servers/rendering/renderer_rd/cluster_builder_rd.h"
 #include "servers/rendering/renderer_rd/effects/fsr2.h"
+#include "servers/rendering/renderer_rd/effects/environment_ssgi_effects.h" // ENVIRONMENT_SSGI_V2
 #include "servers/rendering/renderer_rd/effects/motion_vectors_store.h"
+#include "servers/rendering/renderer_rd/effects/better_ssr_effects.h" // BETTER_SSR_DEFAULT_ENVIRONMENT_V2
 #include "servers/rendering/renderer_rd/effects/ss_effects.h"
+#include "servers/rendering/renderer_rd/effects/environment_contact_shadows.h"
 #include "servers/rendering/renderer_rd/effects/taa.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
@@ -114,7 +117,12 @@ public:
 			RendererRD::SSEffects::SSAORenderBuffers ssao;
 			RendererRD::SSEffects::SSRRenderBuffers ssr;
 			RendererRD::SSEffects::SSCSRenderBuffers sscs;
+			// [画面增强：来源于 B站 大菜头君]
+			RendererRD::BetterSSREffects::RenderBuffers better_ssr;
 		} ss_effects_data;
+
+		RendererRD::EnvironmentSSGIEffects::RenderBuffers environment_ssgi;
+		RendererRD::EnvironmentContactShadows::RenderBuffers contact_shadows;
 
 		enum DepthFrameBufferType {
 			DEPTH_FB,
@@ -301,6 +309,8 @@ private:
 		SCREEN_SPACE_EFFECTS_FLAGS_USE_SSR = (1 << 2),
 		SCREEN_SPACE_EFFECTS_FLAGS_RESOLVE_SSR = (1 << 3),
 		SCREEN_SPACE_EFFECTS_FLAGS_USE_SSCS = (1 << 4),
+		// [画面增强：来源于 B站 大菜头君] 环境接触阴影使用独立标志位
+		SCREEN_SPACE_EFFECTS_FLAGS_USE_CONTACT_SHADOWS = (1 << 5),
 	};
 
 	struct SceneState {
@@ -314,7 +324,9 @@ private:
 			uint32_t ss_effects_flags;
 			float ssao_light_affect;
 			float ssao_ao_affect;
-			uint32_t pad1;
+			uint32_t contact_shadow_directional_mask;
+
+			uint32_t contact_shadow_local_masks[4];
 
 			float sdf_to_bounds[16];
 
@@ -762,8 +774,15 @@ private:
 	/* Effects */
 
 	RendererRD::TAA *taa = nullptr;
+	RendererRD::EnvironmentSSGIEffects *environment_ssgi_effects = nullptr;
 	RendererRD::FSR2Effect *fsr2_effect = nullptr;
 	RendererRD::SSEffects *ss_effects = nullptr;
+	RendererRD::BetterSSREffects *better_ssr_effects = nullptr;
+	RendererRD::EnvironmentContactShadows *contact_shadows_effect = nullptr;
+	bool contact_shadows_active = false;
+	uint32_t contact_shadow_directional_mask = 0;
+	uint32_t contact_shadow_omni_masks[2] = {};
+	uint32_t contact_shadow_spot_masks[2] = {};
 
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	RendererRD::MFXTemporalEffect *mfx_temporal_effect = nullptr;
@@ -792,10 +811,12 @@ private:
 	void _render_shadow_end();
 
 	/* Render Scene */
+	void _render_environment_ssgi_material_buffers(RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers);
+	void _process_environment_ssgi(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_environment, const Projection *p_projections, const Transform3D &p_transform);
 	void _process_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_environment, const RID *p_normal_buffers, const Projection *p_projections);
 	void _process_ssil(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_environment, const RID *p_normal_buffers, const Projection *p_projections, const Transform3D &p_transform);
-	void _process_ssr(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_environment, const RID *p_normal_slices, const Projection *p_projections, const Vector3 *p_eye_offsets, const Transform3D &p_transform);
-	void _process_sscs(Ref<RenderSceneBuffersRD> p_render_buffers, const Projection *p_projections, const Transform3D &p_transform, const LocalVector<int> &p_contact_shadows, const RenderShadowData *p_render_shadows, float p_taa_frame_count);
+void _process_ssr(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_environment, const RID *p_normal_slices, const Projection *p_projections, const Vector3 *p_eye_offsets, const Transform3D &p_transform, const Vector2 &p_taa_jitter, bool p_flip_y, bool p_projection_jitter_enabled);
+void _process_sscs(Ref<RenderSceneBuffersRD> p_render_buffers, const Projection *p_projections, const Transform3D &p_transform, const LocalVector<int> &p_contact_shadows, const RenderShadowData *p_render_shadows, float p_taa_frame_count);
 	void _copy_framebuffer_to_ss_effects(Ref<RenderSceneBuffersRD> p_render_buffers, bool p_use_ssil, bool p_use_ssr);
 	void _pre_opaque_render(RenderDataRD *p_render_data, bool p_use_ssao, bool p_use_ssil, bool p_use_ssr, bool p_use_sscs, bool p_use_gi, const RID *p_normal_roughness_slices, const RID *p_voxel_gi_buffer_slices);
 	void _process_sss(Ref<RenderSceneBuffersRD> p_render_buffers, const Projection &p_camera);

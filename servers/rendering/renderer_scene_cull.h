@@ -89,6 +89,11 @@ public:
 		RID attributes;
 		RID compositor;
 
+		// [画面增强：来源于 B站 大菜头君] TAA jitter advances only when this camera is actually rendered. This avoids
+		// editor/on-demand viewports jumping through the sequence with global frames.
+		uint32_t taa_jitter_index = 0;
+		uint32_t taa_jitter_phase_count = 0;
+
 		Transform3D transform; // Our main camera transform
 		LocalVector<Transform3D> offsets; // camera offsets for each view
 		LocalVector<Projection> projections; // projection matrix for each view

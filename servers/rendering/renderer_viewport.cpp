@@ -1,6 +1,7 @@
 /**************************************************************************/
 /*  renderer_viewport.cpp                                                 */
 /**************************************************************************/
+// 画面增强补丁：来源于 B站 大菜头君（已移植至 Godot 4.8）
 /*                         This file is part of:                          */
 /*                             GODOT ENGINE                               */
 /*                        https://godotengine.org                         */
@@ -282,8 +283,8 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 				// Also used for MetalFX Temporal scaling.
 				jitter_phase_count = uint32_t(8.0f * std::pow(float(target_width) / render_width, 2.0f));
 			} else if (use_taa) {
-				// Default jitter count for TAA.
-				jitter_phase_count = 16;
+				// Configurable phase count for the rewritten native TAA.
+				jitter_phase_count = CLAMP(int(GLOBAL_GET("rendering/anti_aliasing/taa/jitter_samples")), 4, 64);
 			}
 
 			p_viewport->internal_size = Size2(render_width, render_height);

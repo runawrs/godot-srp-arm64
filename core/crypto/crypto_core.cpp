@@ -30,6 +30,9 @@
 
 #include "crypto_core.h"
 
+#include "core/templates/vector.h"
+#include <climits>
+
 #include "core/os/os.h"
 #include "core/string/ustring.h"
 
@@ -260,6 +263,59 @@ Error CryptoCore::sha1(const uint8_t *p_src, size_t p_src_len, unsigned char r_h
 	size_t size = 0;
 	int ret = psa_hash_compute(PSA_ALG_SHA_1, p_src, p_src_len, r_hash, 20, &size);
 	return ret ? FAILED : OK;
+}
+
+Error CryptoCore::hmac_sha256(const uint8_t *p_key, size_t p_key_len, const uint8_t *p_data, size_t p_data_len, unsigned char r_hash[32]) {
+	ERR_FAIL_NULL_V(p_key, ERR_INVALID_PARAMETER);
+	ERR_FAIL_NULL_V(r_hash, ERR_INVALID_PARAMETER);
+	if (p_data_len > 0 && p_data == nullptr) {
+		return ERR_INVALID_PARAMETER;
+	}
+
+	uint8_t key_block[64];
+	memset(key_block, 0, sizeof(key_block));
+	if (p_key_len > sizeof(key_block)) {
+		Error err = sha256(p_key, p_key_len, key_block);
+		ERR_FAIL_COND_V(err != OK, err);
+	} else {
+		memcpy(key_block, p_key, p_key_len);
+	}
+
+	uint8_t ipad[64];
+	uint8_t opad[64];
+	for (int i = 0; i < 64; i++) {
+		ipad[i] = key_block[i] ^ 0x36;
+		opad[i] = key_block[i] ^ 0x5c;
+	}
+
+	if (p_data_len > (size_t)INT_MAX - 64) {
+		return ERR_OUT_OF_MEMORY;
+	}
+	Vector<uint8_t> inner_buf;
+	inner_buf.resize((int)(64 + p_data_len));
+	memcpy(inner_buf.ptrw(), ipad, 64);
+	if (p_data_len > 0) {
+		memcpy(inner_buf.ptrw() + 64, p_data, p_data_len);
+	}
+	uint8_t inner_hash[32];
+	Error err = sha256(inner_buf.ptr(), inner_buf.size(), inner_hash);
+	ERR_FAIL_COND_V(err != OK, err);
+
+	uint8_t outer_buf[96];
+	memcpy(outer_buf, opad, 64);
+	memcpy(outer_buf + 64, inner_hash, 32);
+	return sha256(outer_buf, sizeof(outer_buf), r_hash);
+}
+
+bool CryptoCore::constant_time_compare(const uint8_t *p_a, const uint8_t *p_b, size_t p_len) {
+	if (p_a == nullptr || p_b == nullptr) {
+		return false;
+	}
+	uint8_t diff = 0;
+	for (size_t i = 0; i < p_len; i++) {
+		diff |= p_a[i] ^ p_b[i];
+	}
+	return diff == 0;
 }
 
 Error CryptoCore::sha256(const uint8_t *p_src, size_t p_src_len, unsigned char r_hash[32]) {

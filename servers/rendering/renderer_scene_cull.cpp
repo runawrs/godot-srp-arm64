@@ -1,6 +1,7 @@
 /**************************************************************************/
 /*  renderer_scene_cull.cpp                                               */
 /**************************************************************************/
+// 画面增强补丁：来源于 B站 大菜头君（已移植至 Godot 4.8）
 /*                         This file is part of:                          */
 /*                             GODOT ENGINE                               */
 /*                        https://godotengine.org                         */
@@ -2717,17 +2718,28 @@ void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_bu
 	if (p_jitter_phase_count > 0) {
 		uint32_t current_jitter_count = camera_jitter_array.size();
 		if (p_jitter_phase_count != current_jitter_count) {
-			// Resize the jitter array and fill it with the pre-computed Halton sequence.
+			// Index zero is the Halton corner. Start at one so the first TAA frame does
+			// not receive the maximum possible projection displacement.
 			camera_jitter_array.resize(p_jitter_phase_count);
-
-			for (uint32_t i = current_jitter_count; i < p_jitter_phase_count; i++) {
-				camera_jitter_array[i].x = get_halton_value(i, 2);
-				camera_jitter_array[i].y = get_halton_value(i, 3);
+			for (uint32_t i = 0; i < p_jitter_phase_count; i++) {
+				camera_jitter_array[i].x = get_halton_value(i + 1, 2);
+				camera_jitter_array[i].y = get_halton_value(i + 1, 3);
 			}
 		}
 
-		jitter = camera_jitter_array[RSG::rasterizer->get_frame_number() % p_jitter_phase_count] / p_viewport_size;
-		taa_frame_count = float(RSG::rasterizer->get_frame_number() % p_jitter_phase_count);
+		if (camera->taa_jitter_phase_count != p_jitter_phase_count) {
+			camera->taa_jitter_phase_count = p_jitter_phase_count;
+			camera->taa_jitter_index = 0;
+		}
+
+		const uint32_t jitter_index = camera->taa_jitter_index % p_jitter_phase_count;
+		const float jitter_spread = CLAMP(float(GLOBAL_GET("rendering/anti_aliasing/taa/jitter_spread")), 0.0f, 1.0f);
+		jitter = camera_jitter_array[jitter_index] * jitter_spread / p_viewport_size;
+		taa_frame_count = float(jitter_index);
+		camera->taa_jitter_index = (jitter_index + 1) % p_jitter_phase_count;
+	} else {
+		camera->taa_jitter_index = 0;
+		camera->taa_jitter_phase_count = 0;
 	}
 
 	RendererSceneRender::CameraData camera_data;

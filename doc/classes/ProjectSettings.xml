@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<class name="ProjectSettings" inherits="Object" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+<class xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="ProjectSettings" inherits="Object" api_type="core" xsi:noNamespaceSchemaLocation="../class.xsd">
 	<brief_description>
 		Stores globally-accessible variables.
 	</brief_description>
@@ -3776,6 +3776,88 @@
 		</member>
 		<member name="xr/visionos/upper_limb_visibility" type="int" setter="" getter="" default="0">
 			Initial visibility of the user's upper limbs for the visionOS XR module's immersive scene. Change it at runtime with [member VisionOSXRInterface.upper_limb_visibility]. See [url=https://developer.apple.com/documentation/swiftui/scene/upperlimbvisibility(_:)]upperLimbVisibility(_:)[/url].
+		</member>
+		<!-- [画面增强：来源于 B站 大菜头君] TAA 与画质增强设置文档 -->
+		<member name="rendering/anti_aliasing/taa/anti_flicker" type="float" setter="" getter="">
+			针对高频亮度变化放宽和稳定历史的强度。提高可减少细线闪烁，但可能增加拖影。
+		</member>
+		<member name="rendering/anti_aliasing/taa/anti_ringing" type="float" setter="" getter="">
+			最终锐化的防振铃限制强度。提高可减少高对比边缘周围的黑白光环。
+		</member>
+		<member name="rendering/anti_aliasing/taa/camera_cut_angle" type="float" setter="" getter="">
+			相机单帧旋转超过该角度时清空 TAA 历史。
+		</member>
+		<member name="rendering/anti_aliasing/taa/camera_cut_distance" type="float" setter="" getter="">
+			相机单帧位移超过该距离时清空 TAA 历史，防止传送或镜头切换后残留旧画面。
+		</member>
+		<member name="rendering/anti_aliasing/taa/camera_cut_fov_change" type="float" setter="" getter="">
+			相机视野角单帧变化超过该值时清空 TAA 历史。
+		</member>
+		<member name="rendering/anti_aliasing/taa/depth_rejection" type="float" setter="" getter="">
+			当前深度与历史深度的允许差异。较小可减少遮挡鬼影，较大可提高薄物体和轮廓稳定性。
+		</member>
+		<member name="rendering/anti_aliasing/taa/history_rejection_strength" type="float" setter="" getter="">
+			历史颜色超出当前邻域范围时的拒绝强度。提高可减少鬼影，过高会让历史频繁失效并重新出现锯齿。
+		</member>
+		<member name="rendering/anti_aliasing/taa/history_sharpening" type="float" setter="" getter="">
+			在历史采样阶段保留高频细节的程度。过高可能放大闪烁和振铃。
+		</member>
+		<member name="rendering/anti_aliasing/taa/history_weight" type="float" setter="" getter="">
+			静止或低速区域的基础历史颜色权重。越高越稳定、越少闪烁，但响应变慢并增加拖影。
+		</member>
+		<member name="rendering/anti_aliasing/taa/jitter_samples" type="int" setter="" getter="">
+			投影抖动序列包含的样本数量。较多样本可覆盖更多亚像素位置，但完成一个完整循环所需时间更长。
+		</member>
+		<member name="rendering/anti_aliasing/taa/jitter_spread" type="float" setter="" getter="">
+			投影抖动在一个像素内的扩散范围。1 使用完整亚像素覆盖；降低可减少抖动感，但抗锯齿能力也会下降。
+		</member>
+		<member name="rendering/anti_aliasing/taa/max_history_frames" type="int" setter="" getter="">
+			单像素最多记录的历史帧数，用于限制历史成熟度。它不能覆盖深度、速度或颜色裁剪导致的历史拒绝。
+		</member>
+		<member name="rendering/anti_aliasing/taa/motion_history_weight" type="float" setter="" getter="">
+			像素运动时使用的历史权重。提高可减少移动锯齿和噪声，但运动物体拖尾更明显。
+		</member>
+		<member name="rendering/anti_aliasing/taa/motion_speed_limit" type="float" setter="" getter="">
+			达到该屏幕速度后，运动响应视为最大。用于把速度映射到历史混合权重。
+		</member>
+		<member name="rendering/anti_aliasing/taa/quality" type="int" setter="" getter="">
+			TAA 质量档。较高档位使用更高质量的历史采样与重建；具体参数仍可在下方单独调整。
+		</member>
+		<member name="rendering/anti_aliasing/taa/sharpness" type="float" setter="" getter="">
+			TAA 完成后的最终锐化强度。提高会更清晰，也更容易暴露亚像素抖动。
+		</member>
+		<member name="rendering/anti_aliasing/taa/sky_silhouette/clip_relaxation" type="float" setter="" getter="">
+			天空轮廓历史颜色裁剪的放宽倍数。HDRI 与物体颜色差异很大，提高可减少跳变，但会增加旧颜色污染和模糊。
+		</member>
+		<member name="rendering/anti_aliasing/taa/sky_silhouette/depth_rejection" type="float" setter="" getter="">
+			天空与几何身份交替时仍保留的深度拒绝比例。0 完全不因该切换拒绝历史，1 等同普通硬拒绝。
+		</member>
+		<member name="rendering/anti_aliasing/taa/sky_silhouette/edge_radius" type="int" setter="" getter="">
+			检测天空/几何交界所检查的邻域半径。1 为 3×3，2 为 5×5；较大覆盖更宽但会让更多边缘进入强历史路径。
+		</member>
+		<member name="rendering/anti_aliasing/taa/sky_silhouette/enabled" type="bool" setter="" getter="">
+			只在几何体与 HDRI/天空深度相邻的轮廓启用专用稳定路径。用于消除实体轮廓和 Alpha Hash 树叶对着天空时的闪烁。
+		</member>
+		<member name="rendering/anti_aliasing/taa/sky_silhouette/geometry_motion_attach" type="float" setter="" getter="">
+			天空轮廓像素跟随邻近几何运动矢量的比例。1 最稳定但运动树叶更容易拖影；0 使用中心像素速度。
+		</member>
+		<member name="rendering/anti_aliasing/taa/sky_silhouette/history_floor" type="float" setter="" getter="">
+			天空轮廓允许的最低历史权重。提高可彻底压制闪烁，但飘动树叶和快速运动轮廓会更模糊、拖尾更明显。
+		</member>
+		<member name="rendering/anti_aliasing/taa/sky_silhouette/sharpen_suppression" type="float" setter="" getter="">
+			天空轮廓处关闭最终锐化的程度。1 完全关闭，可减少白边/黑边闪烁；0 保留普通锐化。
+		</member>
+		<member name="rendering/anti_aliasing/taa/sky_silhouette/velocity_rejection" type="float" setter="" getter="">
+			天空轮廓处保留的速度拒绝比例。0 忽略速度不匹配以获得最稳定结果，1 使用普通 TAA 速度拒绝。
+		</member>
+		<member name="rendering/anti_aliasing/taa/speed_rejection_strength" type="float" setter="" getter="">
+			速度不匹配对历史权重的削减强度。0 忽略速度差，1 使用完整拒绝。
+		</member>
+		<member name="rendering/anti_aliasing/taa/speed_rejection_threshold" type="float" setter="" getter="">
+			当前速度与历史速度差异达到该像素值后开始拒绝历史。
+		</member>
+		<member name="rendering/anti_aliasing/taa/variance_clip_gamma" type="float" setter="" getter="">
+			YCoCg 邻域方差裁剪盒宽度。较小更能防止鬼影，较大保留更多历史并减少闪烁。
 		</member>
 	</members>
 	<signals>

@@ -1,6 +1,7 @@
 /**************************************************************************/
 /*  light_3d.cpp                                                          */
 /**************************************************************************/
+// 画面增强补丁：来源于 B站 大菜头君（已移植至 Godot 4.8）
 /*                         This file is part of:                          */
 /*                             GODOT ENGINE                               */
 /*                        https://godotengine.org                         */
@@ -36,6 +37,7 @@
 #include "core/os/os.h"
 #include "scene/main/scene_tree.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/light_contact_shadows_settings.h"
 
 void Light3D::set_param(Param p_param, real_t p_value) {
 	ERR_FAIL_INDEX(p_param, PARAM_MAX);
@@ -66,6 +68,15 @@ void Light3D::set_shadow(bool p_enable) {
 
 bool Light3D::has_shadow() const {
 	return shadow;
+}
+
+void Light3D::set_contact_shadow_enabled(bool p_enable) {
+	contact_shadow_enabled = p_enable;
+	LightContactShadowsSettingsRegistry::set_enabled(light, p_enable);
+}
+
+bool Light3D::is_contact_shadow_enabled() const {
+	return contact_shadow_enabled;
 }
 
 void Light3D::set_negative(bool p_enable) {
@@ -344,7 +355,9 @@ bool Light3D::is_editor_only() const {
 }
 
 void Light3D::_validate_property(PropertyInfo &p_property) const {
-	if (get_light_type() != RSE::LIGHT_DIRECTIONAL && (p_property.name == "light_angular_distance" || p_property.name == "light_intensity_lux")) {
+	if (get_light_type() == RSE::LIGHT_AREA && p_property.name == "shadow_contact_enabled") {
+		p_property.usage = PROPERTY_USAGE_NONE;
+	} else if (get_light_type() != RSE::LIGHT_DIRECTIONAL && (p_property.name == "light_angular_distance" || p_property.name == "light_intensity_lux")) {
 		// Angular distance and Light Intensity Lux are only used in DirectionalLight3D.
 		p_property.usage = PROPERTY_USAGE_NONE;
 	} else if (get_light_type() == RSE::LIGHT_DIRECTIONAL && p_property.name == "light_intensity_lumens") {
@@ -368,6 +381,8 @@ void Light3D::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_shadow", "enabled"), &Light3D::set_shadow);
 	ClassDB::bind_method(D_METHOD("has_shadow"), &Light3D::has_shadow);
+	ClassDB::bind_method(D_METHOD("set_contact_shadow_enabled", "enabled"), &Light3D::set_contact_shadow_enabled);
+	ClassDB::bind_method(D_METHOD("is_contact_shadow_enabled"), &Light3D::is_contact_shadow_enabled);
 
 	ClassDB::bind_method(D_METHOD("set_negative", "enabled"), &Light3D::set_negative);
 	ClassDB::bind_method(D_METHOD("is_negative"), &Light3D::is_negative);
@@ -428,6 +443,7 @@ void Light3D::_bind_methods() {
 
 	ADD_GROUP("Shadow", "shadow_");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shadow_enabled", PROPERTY_HINT_GROUP_ENABLE), "set_shadow", "has_shadow");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shadow_contact_enabled"), "set_contact_shadow_enabled", "is_contact_shadow_enabled");
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "shadow_bias", PROPERTY_HINT_RANGE, "0,10,0.001"), "set_param", "get_param", PARAM_SHADOW_BIAS);
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "shadow_normal_bias", PROPERTY_HINT_RANGE, "0,10,0.001"), "set_param", "get_param", PARAM_SHADOW_NORMAL_BIAS);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shadow_reverse_cull_face"), "set_shadow_reverse_cull_face", "get_shadow_reverse_cull_face");
@@ -503,6 +519,7 @@ Light3D::Light3D(RSE::LightType p_type) {
 
 	set_color(Color(1, 1, 1, 1));
 	set_shadow(false);
+	set_contact_shadow_enabled(false);
 	set_negative(false);
 	set_cull_mask(0xFFFFFFFF);
 
@@ -539,6 +556,7 @@ Light3D::Light3D() {
 }
 
 Light3D::~Light3D() {
+	LightContactShadowsSettingsRegistry::erase(light);
 	ERR_FAIL_NULL(RenderingServer::get_singleton());
 	RS::get_singleton()->instance_set_base(get_instance(), RID());
 

@@ -1046,6 +1046,11 @@ layout(location = 2) out vec2 motion_vector;
 #define SPECULAR_SCHLICK_GGX
 #endif
 
+// [画面增强：来源于 B站 大菜头君] 为环境接触阴影单独编译一份光源着色函数
+#define USE_ENVIRONMENT_CONTACT_SHADOWS
+#include "../scene_forward_lights_inc.glsl"
+#undef USE_ENVIRONMENT_CONTACT_SHADOWS
+
 #include "../scene_forward_gi_inc.glsl"
 #include "../scene_forward_lights_inc.glsl"
 
@@ -1428,11 +1433,16 @@ void fragment_shader(in SceneData scene_data) {
 #endif // ALPHA_ANTIALIASING_EDGE_USED
 
 #ifdef MODE_RENDER_DEPTH
-#if defined(USE_OPAQUE_PREPASS) || defined(ALPHA_ANTIALIASING_EDGE_USED)
+// MODE_RENDER_MATERIAL converts Alpha Scissor/Hash to alpha 0/1 instead of
+// discarding immediately. Material passes that request a non-zero opaque
+// threshold (Environment SSGI uses 0.99) must therefore run this discard too.
+// Stock material/UV2 passes keep the threshold at 0.0, so their behavior is
+// unchanged because the comparison below is strict (<).
+#if defined(USE_OPAQUE_PREPASS) || defined(ALPHA_ANTIALIASING_EDGE_USED) || defined(MODE_RENDER_MATERIAL)
 	if (alpha < scene_data.opaque_prepass_threshold) {
 		discard;
 	}
-#endif // USE_OPAQUE_PREPASS || ALPHA_ANTIALIASING_EDGE_USED
+#endif // USE_OPAQUE_PREPASS || ALPHA_ANTIALIASING_EDGE_USED || MODE_RENDER_MATERIAL
 #endif // MODE_RENDER_DEPTH
 
 #endif // !USE_SHADOW_TO_OPACITY
@@ -2638,6 +2648,8 @@ void fragment_shader(in SceneData scene_data) {
 					}
 				} // shadows
 
+				shadow *= sample_environment_contact_shadow(contact_shadow_layer_directional(i), screen_uv);
+
 				if (i < 4) {
 					shadow0 |= uint(clamp(shadow * 255.0, 0.0, 255.0)) << (i * 8);
 				} else {
@@ -3106,7 +3118,19 @@ void fragment_shader(in SceneData scene_data) {
 	orm_output_buffer.a = sss_strength;
 
 	emission_output_buffer.rgb = emission;
-	emission_output_buffer.a = 0.0;
+#ifdef FOG_DISABLED
+	// SSGI is added after the main opaque pass. Preserve materials that explicitly
+	// disable fog by storing an exact transmittance override in the unused alpha.
+	emission_output_buffer.a = 1.0;
+#elif defined(CUSTOM_FOG_USED)
+	// Custom FOG writes opacity in fog.a. Convert it to transmittance exactly as
+	// the main color pass does, without invoking fog functions in this depth variant.
+	emission_output_buffer.a = clamp(1.0 - fog.a, 0.0, 1.0);
+#else
+	// Negative means: evaluate standard depth/height/volumetric fog in the SSGI
+	// composite compute shader. This avoids compiling fog code in MODE_RENDER_MATERIAL.
+	emission_output_buffer.a = -1.0;
+#endif
 #endif
 
 #ifdef MODE_RENDER_NORMAL_ROUGHNESS

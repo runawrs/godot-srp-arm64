@@ -1,6 +1,7 @@
 /**************************************************************************/
 /*  rendering_server.cpp                                                  */
 /**************************************************************************/
+// 画面增强补丁：来源于 B站 大菜头君（已移植至 Godot 4.8）
 /*                         This file is part of:                          */
 /*                             GODOT ENGINE                               */
 /*                        https://godotengine.org                         */
@@ -3771,6 +3772,36 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/smaa_edge_detection_threshold", PROPERTY_HINT_RANGE, "0.01,0.2,0.01"), 0.05);
 
 	GLOBAL_DEF("rendering/anti_aliasing/quality/use_debanding", false);
+
+	// Rewritten native TAA controls. These mirror the quality controls commonly
+	// exposed by modern temporal AA implementations such as Unity HDRP.
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/anti_aliasing/taa/quality", PROPERTY_HINT_ENUM, "Low,Medium,High,Ultra"), 2);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/anti_aliasing/taa/jitter_samples", PROPERTY_HINT_RANGE, "4,64,1"), 16);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/jitter_spread", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 0.75);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/history_weight", PROPERTY_HINT_RANGE, "0.0,0.995,0.001"), 0.95);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/anti_aliasing/taa/max_history_frames", PROPERTY_HINT_RANGE, "2,64,1"), 32);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/motion_history_weight", PROPERTY_HINT_RANGE, "0.0,0.995,0.001"), 0.80);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/motion_speed_limit", PROPERTY_HINT_RANGE, "1.0,128.0,0.5,suffix:px"), 24.0);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/depth_rejection", PROPERTY_HINT_RANGE, "0.0001,0.1,0.0001"), 0.01);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/speed_rejection_threshold", PROPERTY_HINT_RANGE, "0.1,16.0,0.1,suffix:px"), 2.5);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/speed_rejection_strength", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 0.75);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/variance_clip_gamma", PROPERTY_HINT_RANGE, "0.5,4.0,0.05"), 1.5);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/anti_flicker", PROPERTY_HINT_RANGE, "0.0,2.0,0.01"), 0.75);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/history_rejection_strength", PROPERTY_HINT_RANGE, "0.0,2.0,0.01"), 0.75);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/history_sharpening", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 0.25);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/sharpness", PROPERTY_HINT_RANGE, "0.0,2.0,0.01"), 0.25);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/anti_ringing", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 0.75);
+	GLOBAL_DEF("rendering/anti_aliasing/taa/sky_silhouette/enabled", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/anti_aliasing/taa/sky_silhouette/edge_radius", PROPERTY_HINT_RANGE, "1,2,1"), 1);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/sky_silhouette/history_floor", PROPERTY_HINT_RANGE, "0.0,0.9995,0.0005"), 0.995);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/sky_silhouette/depth_rejection", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 0.0);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/sky_silhouette/velocity_rejection", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 0.0);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/sky_silhouette/clip_relaxation", PROPERTY_HINT_RANGE, "1.0,16.0,0.25"), 8.0);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/sky_silhouette/sharpen_suppression", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 1.0);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/sky_silhouette/geometry_motion_attach", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 1.0);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/camera_cut_distance", PROPERTY_HINT_RANGE, "0.0,100.0,0.1,suffix:m"), 1.0);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/camera_cut_angle", PROPERTY_HINT_RANGE, "0.0,180.0,0.1,degrees"), 20.0);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/taa/camera_cut_fov_change", PROPERTY_HINT_RANGE, "0.0,90.0,0.1,degrees"), 10.0);
 
 	{
 		String mode_hints;

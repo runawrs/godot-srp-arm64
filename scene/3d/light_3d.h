@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #pragma once
+// 画面增强补丁：来源于 B站 大菜头君（已移植至 Godot 4.8）
 
 #include "scene/3d/visual_instance_3d.h"
 
@@ -72,6 +73,7 @@ private:
 	Color color;
 	real_t param[PARAM_MAX] = {};
 	bool shadow = false;
+	bool contact_shadow_enabled = false;
 	bool negative = false;
 	bool reverse_cull = false;
 	uint32_t cull_mask = 0;
@@ -112,6 +114,9 @@ public:
 
 	void set_shadow(bool p_enable);
 	bool has_shadow() const;
+
+	void set_contact_shadow_enabled(bool p_enable);
+	bool is_contact_shadow_enabled() const;
 
 	void set_negative(bool p_enable);
 	bool is_negative() const;

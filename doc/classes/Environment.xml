@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<class name="Environment" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+<!-- 画面增强补丁：来源于 B站 大菜头君（已移植至 Godot 4.8） -->
+<class xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="Environment" inherits="Resource" api_type="core" xsi:noNamespaceSchemaLocation="../class.xsd">
 	<brief_description>
 		Resource for environment nodes (like [WorldEnvironment]) that define multiple rendering options.
 	</brief_description>
@@ -380,6 +381,210 @@
 		</member>
 		<member name="volumetric_fog_temporal_reprojection_enabled" type="bool" setter="set_volumetric_fog_temporal_reprojection_enabled" getter="is_volumetric_fog_temporal_reprojection_enabled" default="true">
 			Enables temporal reprojection in the volumetric fog. Temporal reprojection blends the current frame's volumetric fog with the last frame's volumetric fog to smooth out jagged edges. The performance cost is minimal; however, it leads to moving [FogVolume]s and [Light3D]s "ghosting" and leaving a trail behind them. When temporal reprojection is enabled, try to avoid moving [FogVolume]s or [Light3D]s too fast. Short-lived dynamic lighting effects should have [member Light3D.light_volumetric_fog_energy] set to [code]0.0[/code] to avoid ghosting.
+		</member>
+		<member name="ssgi_enabled" type="bool" setter="" getter="" default="false">
+			启用 HDRP 思路重写的屏幕空间全局光照。仅支持 Forward+ 不透明物体。关闭后不会执行命中追踪、时域历史、空间降噪与间接可见性 AO。
+		</member>
+		<member name="ssgi_trace_ray_count" type="int" setter="" getter="" default="1">
+			每个接收像素每帧使用的稀疏射线数量，可设置为 1 到 8。每条射线使用独立的时空低差异样本，并在命中辐射解析后逐像素平均。提高数值可减少当前帧颗粒并加快动态响应，但追踪与命中解析开销近似按射线数线性增加。
+		</member>
+		<member name="ssgi_trace_max_steps" type="int" setter="" getter="" default="48">
+			每条屏幕空间 GI 射线允许的最大步数。提高可增加命中率与远距离细节，但会明显增加 GPU 开销。
+		</member>
+		<member name="ssgi_trace_max_distance" type="float" setter="" getter="" default="24.0">
+			GI 射线在视空间中允许追踪的最远距离，单位为米。过大会降低精度并增加屏幕空间缺失。
+		</member>
+		<member name="ssgi_trace_step_length" type="float" setter="" getter="" default="0.3">
+			基础追踪步长，单位为米。较小更精确但更慢；较大会漏过薄物体。
+		</member>
+		<member name="ssgi_trace_thickness" type="float" setter="" getter="" default="0.28">
+			屏幕空间命中厚度容差，单位为米。过小容易漏光，过大容易把前后表面错误连接。
+		</member>
+		<member name="ssgi_trace_contact_bias" type="float" setter="" getter="" default="0.04">
+			射线起点沿法线方向的偏移，单位为米，用于减少自相交与表面痤疮。
+		</member>
+		<member name="ssgi_trace_edge_fade" type="float" setter="" getter="" default="0.05">
+			射线命中靠近屏幕边缘时的渐隐宽度。提高可减少视口边缘突然出现或死亡的样本。
+		</member>
+		<member name="ssgi_trace_far_fade_start" type="float" setter="" getter="" default="0.72">
+			从最大追踪距离的这一比例开始淡出远距离命中。降低可更早抑制低可信度远距离样本。
+		</member>
+		<member name="ssgi_trace_bounce_clamp" type="float" setter="" getter="" default="3.0">
+			单次反弹辐射的亮度上限。降低可抑制火花；过低会压掉真实高亮间接光。
+		</member>
+		<member name="ssgi_trace_environment_contribution" type="float" setter="" getter="" default="0.3">
+			射线未命中或历史无效时，环境光和低频屏幕颜色回退的贡献强度。
+		</member>
+		<member name="ssgi_trace_emission_contribution" type="float" setter="" getter="" default="0.75">
+			命中发光表面时保留发光贡献的比例。降低可减少发光材质造成的极亮粒子。
+		</member>
+		<member name="ssgi_hit_reprojection_enabled" type="bool" setter="" getter="" default="true">
+			使用命中表面的运动矢量，把命中点重投影到上一帧辐射金字塔。关闭后命中点只读取当前帧回退颜色。
+		</member>
+		<member name="ssgi_hit_velocity_scale" type="float" setter="" getter="" default="1.0">
+			命中点运动矢量缩放。Godot 的速度方向为 previous UV - current UV，正常保持 1.0；调试反向可设为 -1。
+		</member>
+		<member name="ssgi_hit_depth_rejection" type="float" setter="" getter="" default="0.045">
+			命中点上一帧深度相对误差阈值。降低可减少错误历史，但会增加命中辐射跳变。
+		</member>
+		<member name="ssgi_hit_normal_rejection" type="float" setter="" getter="" default="0.72">
+			命中点上一帧法线点积阈值。提高可减少跨表面取光，但会更频繁丢弃历史。
+		</member>
+		<member name="ssgi_hit_radiance_mip" type="float" setter="" getter="" default="1.0">
+			从辐射颜色金字塔读取命中光照时使用的 MIP。提高会在进入时域前先得到更平滑、低频的粒子。
+		</member>
+		<member name="ssgi_hit_current_frame_fallback" type="bool" setter="" getter="" default="true">
+			命中点历史无效、离屏或被拒绝时，允许读取当前帧辐射金字塔。关闭后会更多使用环境回退。
+		</member>
+		<member name="ssgi_prefilter_enabled" type="bool" setter="" getter="" default="true">
+			在接收表面时域累积之前启用小范围边缘感知预滤波，使进入历史的是预滤波后的稀疏样本。
+		</member>
+		<member name="ssgi_prefilter_radius" type="int" setter="" getter="" default="1">
+			时域前预滤波半径，单位为像素。较大能更快消除孤立粒子，但会扩大漏光风险。
+		</member>
+		<member name="ssgi_prefilter_strength" type="float" setter="" getter="" default="1.0">
+			原始粒子与预滤波结果的混合比例。0 表示保持原始样本，1 表示完全使用预滤波结果。
+		</member>
+		<member name="ssgi_prefilter_depth_sigma" type="float" setter="" getter="" default="0.04">
+			预滤波的相对深度容差。降低可更好保护物体边缘，提高会允许跨越更大深度差。
+		</member>
+		<member name="ssgi_prefilter_normal_power" type="float" setter="" getter="" default="24.0">
+			预滤波的法线边缘保护强度。数值越高，越不容易跨越不同朝向的表面。
+		</member>
+		<member name="ssgi_prefilter_roughness_response" type="float" setter="" getter="" default="5.0">
+			预滤波对粗糙度差异的敏感度。提高可减少不同材质之间互相扩散。
+		</member>
+		<member name="ssgi_temporal_enabled" type="bool" setter="" getter="" default="true">
+			启用接收表面的第一层时域历史。历史通过接收物体运动矢量附着在几何表面，离开视口后立即失效。
+		</member>
+		<member name="ssgi_temporal_hold_last_on_miss" type="bool" setter="" getter="" default="true">
+			启用第一层时域的 Miss／低置信度历史保护。关闭后可与旧版严格历史路径做 A/B 对比。
+		</member>
+		<member name="ssgi_temporal_soft_invalid_hold" type="bool" setter="" getter="" default="true">
+			当前采样为 Miss 或低置信度时，允许使用放宽的深度／法线验证短暂延续同一接收表面的历史；不会搬运邻居 GI 颜色。
+		</member>
+		<member name="ssgi_temporal_static_history_weight" type="float" setter="" getter="" default="0.975">
+			静止区域的第一层历史权重。历史成熟后使用该值，以继续清理细颗粒并保持稳定。
+		</member>
+		<member name="ssgi_temporal_miss_decay" type="float" setter="" getter="" default="0.985">
+			当前射线未命中时保留旧历史的比例。提高可避免 hit/miss 交替闪烁，过高会让失效光照残留。
+		</member>
+		<member name="ssgi_temporal_depth_rejection" type="float" setter="" getter="" default="0.035">
+			接收表面历史的相对深度拒绝阈值。降低可减少跨几何拖影，提高可增强运动稳定性。
+		</member>
+		<member name="ssgi_temporal_normal_rejection" type="float" setter="" getter="" default="0.78">
+			接收表面历史的法线点积阈值。提高可更严格阻止历史跨越折角。
+		</member>
+		<member name="ssgi_temporal_roughness_rejection" type="float" setter="" getter="" default="0.22">
+			接收表面历史允许的粗糙度差异。降低可减少材质边界污染。
+		</member>
+		<member name="ssgi_temporal_velocity_scale" type="float" setter="" getter="" default="1.0">
+			接收表面运动矢量缩放。正常保持 1.0；调试重投影方向时可暂时设为 -1。
+		</member>
+		<member name="ssgi_temporal_max_history_frames" type="float" setter="" getter="" default="96.0">
+			第一层历史长度上限。提高能让静态画面更稳定，但需要更久才能响应光照变化。
+		</member>
+		<member name="ssgi_temporal_variance_clip_gamma" type="float" setter="" getter="" default="2.25">
+			YCoCg 邻域方差裁剪范围。降低可减少残影但增加噪点，高值更容易保留稳定粒子。
+		</member>
+		<member name="ssgi_temporal_motion_history_weight" type="float" setter="" getter="" default="0.9">
+			相机或物体明显运动时使用的历史权重。低于静止权重可让新样本更快替换旧光照，减少运动冻结和两三秒追赶。
+		</member>
+		<member name="ssgi_temporal_history_ramp_frames" type="float" setter="" getter="" default="16.0">
+			新历史从快速接收当前样本过渡到静态高权重所需的帧数。降低可更快收敛，提高可获得更平缓的启动。
+		</member>
+		<member name="ssgi_temporal_motion_start_pixels" type="float" setter="" getter="" default="0.25">
+			速度达到多少像素/帧后开始从静止历史权重过渡到较低的运动历史权重。
+		</member>
+		<member name="ssgi_temporal_motion_full_pixels" type="float" setter="" getter="" default="3.0">
+			速度达到多少像素/帧后完全使用 Motion History Weight。
+		</member>
+		<member name="ssgi_temporal_motion_clip_relaxation" type="float" setter="" getter="" default="3.0">
+			运动期间放宽历史邻域裁剪范围的倍数。提高可减少粒子更新，但会增加错误历史保留。
+		</member>
+		<member name="ssgi_temporal_history_search_radius" type="int" setter="" getter="" default="1">
+			在预计上一帧位置附近搜索最佳深度/法线匹配的半径，单位为像素。可减少亚像素重投影失配。
+		</member>
+		<member name="ssgi_bootstrap_enabled" type="bool" setter="" getter="" default="true">
+			启用新揭露像素和命中辐射历史失效时的保守初始化，避免视口边缘突然出现大颗粒和自发光首帧爆亮。
+		</member>
+		<member name="ssgi_bootstrap_initial_current_weight" type="float" setter="" getter="" default="0.2">
+			新像素第一帧接受当前随机样本的比例，其余部分来自低频保守种子。降低会更暗、更稳定；提高会更快接近当前样本但更容易出现亮颗粒。
+		</member>
+		<member name="ssgi_bootstrap_emissive_clamp" type="float" setter="" getter="" default="2.0">
+			历史尚未成熟时，允许当前样本亮度相对低频种子和邻域均值的上限倍数。只影响启动阶段，不永久削弱自发光反弹。
+		</member>
+		<member name="ssgi_bootstrap_frames" type="float" setter="" getter="" default="8.0">
+			保守启动逐步放开当前样本能量所需的帧数。
+		</member>
+		<member name="ssgi_denoise_iterations" type="int" setter="" getter="" default="2">
+			第一层时域之后执行的 A-Trous 空间降噪次数。0 为关闭。每增加一次会扩大过滤范围并增加 GPU 开销。
+		</member>
+		<member name="ssgi_denoise_depth_sigma" type="float" setter="" getter="" default="0.035">
+			空间降噪的深度容差。降低可保护轮廓，提高可获得更强平滑。
+		</member>
+		<member name="ssgi_denoise_normal_power" type="float" setter="" getter="" default="48.0">
+			空间降噪的法线边缘保护强度。高值更不容易跨越折角。
+		</member>
+		<member name="ssgi_denoise_luminance_sigma" type="float" setter="" getter="" default="2.0">
+			空间降噪对亮度差异的容忍度。提高可更强地平滑亮暗粒子，但可能扩散高亮。
+		</member>
+		<member name="ssgi_denoise_roughness_response" type="float" setter="" getter="" default="8.0">
+			空间降噪对粗糙度边界的敏感度。提高可减少不同粗糙度材质之间的污染。
+		</member>
+		<member name="ssgi_denoise_strength" type="float" setter="" getter="" default="1.0">
+			第一层时域结果与空间降噪结果的混合比例。第二层时域也会接收这个混合后的信号。
+		</member>
+		<member name="ssgi_second_temporal_enabled" type="bool" setter="" getter="" default="true">
+			启用第二层低频时域。它接收已经空间降噪的结果，用于模拟“降噪后的粒子再进入历史”。
+		</member>
+		<member name="ssgi_second_hold_last_on_miss" type="bool" setter="" getter="" default="true">
+			启用第二层时域的 Miss 历史保护。关闭第二层时域可单独检查第一层 Temporal 的收敛效果。
+		</member>
+		<member name="ssgi_second_history_weight" type="float" setter="" getter="" default="0.9">
+			第二层低频历史权重。默认降低到 0.90，使空间降噪后的信号不再额外拖慢两三秒。
+		</member>
+		<member name="ssgi_second_miss_decay" type="float" setter="" getter="" default="0.96">
+			第二层在当前采样 Miss 时保留旧历史的比例。提高可增强稳定性，降低可减少失效间接光残留。
+		</member>
+		<member name="ssgi_second_low_frequency_mode" type="bool" setter="" getter="" default="true">
+			启用大幅真实亮度变化检测。变化超过阈值时会主动降低第二层历史权重，让灯光和自发光更快响应。
+		</member>
+		<member name="ssgi_second_change_threshold" type="float" setter="" getter="" default="0.2">
+			第二层时域开始快速绕过旧历史的相对亮度变化阈值。降低响应更快但稳定性下降。
+		</member>
+		<member name="ssgi_ao_enabled" type="bool" setter="" getter="" default="true">
+			启用由射线命中距离估算的间接可见性 AO。它不会修改灯光阴影贴图，只保守压低已有环境/间接填充。
+		</member>
+		<member name="ssgi_ao_radius" type="float" setter="" getter="" default="1.5">
+			间接可见性 AO 的世界空间作用半径，单位为米。近距离命中会产生更强遮蔽。
+		</member>
+		<member name="ssgi_ao_strength" type="float" setter="" getter="" default="0.7">
+			间接可见性 AO 强度。过高会产生不自然黑边或把直接光区域压暗。
+		</member>
+		<member name="ssgi_ao_existing_light_influence" type="float" setter="" getter="" default="0.2">
+			允许 AO 从当前场景颜色估算并扣除环境填充的比例。建议保持保守，避免误伤直接光。
+		</member>
+		<member name="ssgi_composite_intensity" type="float" setter="" getter="" default="0.75">
+			最终间接漫反射添加强度。
+		</member>
+		<member name="ssgi_composite_max_added_luminance" type="float" setter="" getter="" default="2.0">
+			最终每像素允许添加的 SSGI 亮度上限，用于抑制火花和极端高亮。
+		</member>
+		<member name="ssgi_composite_indirect_saturation" type="float" setter="" getter="" default="1.0">
+			间接光颜色饱和度。0 为灰度，1 保持原色，高于 1 会强化色彩反弹。
+		</member>
+		<member name="ssgi_composite_material_ao_strength" type="float" setter="" getter="" default="0.75">
+			材质 AO 通道对新增间接光的抑制强度。
+		</member>
+		<member name="ssgi_camera_cut_distance" type="float" setter="" getter="" default="1.5">
+			相机单帧平移超过此距离时清空全部 SSGI 历史，单位为米。
+		</member>
+		<member name="ssgi_camera_cut_angle_degrees" type="float" setter="" getter="" default="25.0">
+			相机单帧旋转超过此角度时清空全部 SSGI 历史。
+		</member>
+		<member name="ssgi_debug_view" type="int" setter="" getter="" default="0">
+			选择 SSGI 调试视图。Final 为最终合成，其余视图可检查命中、原始辐射、预滤波、两层时域、历史长度、可见性 AO 与材质缓冲。
 		</member>
 	</members>
 	<constants>

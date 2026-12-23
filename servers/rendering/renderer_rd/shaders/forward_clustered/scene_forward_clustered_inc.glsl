@@ -202,6 +202,8 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define SCREEN_SPACE_EFFECTS_FLAGS_USE_SSR (1 << 2)
 #define SCREEN_SPACE_EFFECTS_FLAGS_RESOLVE_SSR (1 << 3)
 #define SCREEN_SPACE_EFFECTS_FLAGS_USE_SSCS (1 << 4)
+// [画面增强：来源于 B站 大菜头君] 环境接触阴影使用独立标志位，避免与 4.8 原生 SSCS 冲突
+#define SCREEN_SPACE_EFFECTS_FLAGS_USE_CONTACT_SHADOWS (1 << 5)
 
 layout(set = 0, binding = 3, std430) restrict readonly buffer OmniLights {
 	LightData data[];
@@ -335,7 +337,9 @@ struct ImplementationData {
 	uint ss_effects_flags;
 	float ssao_light_affect;
 	float ssao_ao_affect;
-	uint pad1;
+	uint contact_shadow_directional_mask;
+
+	uvec4 contact_shadow_local_masks;
 
 	mat4 sdf_to_bounds;
 
@@ -445,6 +449,7 @@ layout(set = 1, binding = 26) uniform texture2DArray normal_roughness_buffer;
 layout(set = 1, binding = 27) uniform texture2DArray ao_buffer;
 layout(set = 1, binding = 28) uniform texture2DArray ambient_buffer;
 layout(set = 1, binding = 29) uniform texture2DArray reflection_buffer;
+layout(set = 1, binding = 39) uniform texture2DArray contact_shadow_buffer;
 #define multiviewSampler sampler2DArray
 #else // USE_MULTIVIEW
 layout(set = 1, binding = 24) uniform texture2D depth_buffer;
@@ -453,8 +458,74 @@ layout(set = 1, binding = 26) uniform texture2D normal_roughness_buffer;
 layout(set = 1, binding = 27) uniform texture2D ao_buffer;
 layout(set = 1, binding = 28) uniform texture2D ambient_buffer;
 layout(set = 1, binding = 29) uniform texture2D reflection_buffer;
+layout(set = 1, binding = 39) uniform texture2DArray contact_shadow_buffer;
 #define multiviewSampler sampler2D
 #endif
+
+uint contact_shadow_prefix_count_64(uvec2 p_mask, uint p_index) {
+	if (p_index == 0u) {
+		return 0u;
+	}
+	if (p_index < 32u) {
+		return uint(bitCount(p_mask.x & ((1u << p_index) - 1u)));
+	}
+	uint high_bits = p_index - 32u;
+	uint high_mask = high_bits == 0u ? 0u : (high_bits >= 32u ? 0xffffffffu : ((1u << high_bits) - 1u));
+	return uint(bitCount(p_mask.x) + bitCount(p_mask.y & high_mask));
+}
+
+bool contact_shadow_mask_has_64(uvec2 p_mask, uint p_index) {
+	if (p_index >= 64u) {
+		return false;
+	}
+	return p_index < 32u ? bool(p_mask.x & (1u << p_index)) : bool(p_mask.y & (1u << (p_index - 32u)));
+}
+
+int contact_shadow_layer_directional(uint p_index) {
+	if (p_index >= 32u || !bool(implementation_data.contact_shadow_directional_mask & (1u << p_index))) {
+		return -1;
+	}
+	uint lower_mask = p_index == 0u ? 0u : ((1u << p_index) - 1u);
+	return int(bitCount(implementation_data.contact_shadow_directional_mask & lower_mask));
+}
+
+int contact_shadow_layer_omni(uint p_index) {
+	uvec2 omni_mask = implementation_data.contact_shadow_local_masks.xy;
+	if (!contact_shadow_mask_has_64(omni_mask, p_index)) {
+		return -1;
+	}
+	return int(bitCount(implementation_data.contact_shadow_directional_mask)) + int(contact_shadow_prefix_count_64(omni_mask, p_index));
+}
+
+int contact_shadow_layer_spot(uint p_index) {
+	uvec2 omni_mask = implementation_data.contact_shadow_local_masks.xy;
+	uvec2 spot_mask = implementation_data.contact_shadow_local_masks.zw;
+	if (!contact_shadow_mask_has_64(spot_mask, p_index)) {
+		return -1;
+	}
+	return int(bitCount(implementation_data.contact_shadow_directional_mask) + bitCount(omni_mask.x) + bitCount(omni_mask.y)) + int(contact_shadow_prefix_count_64(spot_mask, p_index));
+}
+
+float sample_environment_contact_shadow(int p_layer, vec2 p_screen_uv) {
+	if (p_layer < 0 || !bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_CONTACT_SHADOWS)) {
+		return 1.0;
+	}
+#ifdef USE_MULTIVIEW
+	float array_layer = float(uint(ViewIndex) * 8u + uint(p_layer));
+#else
+	float array_layer = float(p_layer);
+#endif
+	return textureLod(sampler2DArray(contact_shadow_buffer, SAMPLER_LINEAR_CLAMP), vec3(p_screen_uv, array_layer), 0.0).r;
+}
+
+float sample_environment_contact_shadow_omni(uint p_index, vec2 p_screen_uv) {
+	return sample_environment_contact_shadow(contact_shadow_layer_omni(p_index), p_screen_uv);
+}
+
+float sample_environment_contact_shadow_spot(uint p_index, vec2 p_screen_uv) {
+	return sample_environment_contact_shadow(contact_shadow_layer_spot(p_index), p_screen_uv);
+}
+
 layout(set = 1, binding = 30) uniform texture2DArray sdfgi_lightprobe_texture;
 layout(set = 1, binding = 31) uniform texture3D sdfgi_occlusion_cascades;
 

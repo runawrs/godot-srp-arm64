@@ -1,6 +1,7 @@
 /**************************************************************************/
 /*  light_storage.cpp                                                     */
 /**************************************************************************/
+// 画面增强补丁：来源于 B站 大菜头君（已移植至 Godot 4.8）
 /*                         This file is part of:                          */
 /*                             GODOT ENGINE                               */
 /*                        https://godotengine.org                         */
@@ -750,6 +751,7 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 		Light *light = light_owner.get_or_null(light_instance->light);
 
 		ERR_CONTINUE(light == nullptr);
+		light_instance->render_index = UINT32_MAX;
 
 		switch (light->type) {
 			case RSE::LIGHT_DIRECTIONAL: {
@@ -881,6 +883,7 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 					light_data.fade_to = -light_data.shadow_split_offsets[limit];
 				}
 
+				light_instance->render_index = r_directional_light_count;
 				r_directional_light_count++;
 			} break;
 			case RSE::LIGHT_OMNI: {
@@ -1017,6 +1020,7 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 		}
 
 		LightData &light_data = *light_data_ptr;
+		light_instance->render_index = index;
 		Transform3D light_transform = light_instance->transform;
 
 		float sign = light->negative ? -1 : 1;

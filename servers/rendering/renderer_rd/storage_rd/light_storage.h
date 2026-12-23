@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #pragma once
+// 画面增强补丁：来源于 B站 大菜头君（已移植至 Godot 4.8）
 
 #include "core/templates/paged_array.h"
 #include "core/templates/rid_owner.h"
@@ -123,6 +124,7 @@ private:
 		uint64_t last_pass = 0;
 		uint32_t cull_mask = 0;
 		uint32_t light_directional_index = 0;
+		uint32_t render_index = UINT32_MAX;
 
 		Rect2 directional_rect;
 
@@ -818,6 +820,11 @@ public:
 	_FORCE_INLINE_ RSE::LightType light_instance_get_type(RID p_light_instance) {
 		LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
 		return li->light_type;
+	}
+
+	_FORCE_INLINE_ uint32_t light_instance_get_render_index(RID p_light_instance) const {
+		const LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
+		return li ? li->render_index : UINT32_MAX;
 	}
 
 	_FORCE_INLINE_ void light_instance_set_directional_rect(RID p_light_instance, const Rect2 &p_directional_rect) {

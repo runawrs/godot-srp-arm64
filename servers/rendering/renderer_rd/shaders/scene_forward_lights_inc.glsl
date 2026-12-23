@@ -1,3 +1,4 @@
+// 画面增强补丁：来源于 B站 大菜头君（已移植至 Godot 4.8）
 // Functions related to lighting
 
 #extension GL_EXT_control_flow_attributes : require
@@ -728,6 +729,10 @@ void light_process_omni(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 		}
 	}
 
+#ifdef USE_ENVIRONMENT_CONTACT_SHADOWS
+	shadow *= half(sample_environment_contact_shadow_omni(idx, screen_uv));
+#endif
+
 	vec3 light_rel_vec_norm = light_rel_vec / light_length;
 	light_compute(normal, hvec3(light_rel_vec_norm), eye_vec, size, hvec3(color), false, omni_attenuation * shadow, f0, roughness, metallic, half(omni_lights.data[idx].specular_amount), albedo, alpha, screen_uv, energy_compensation,
 #ifdef LIGHT_BACKLIGHT_USED
@@ -930,6 +935,10 @@ void light_process_spot(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 			color *= proj.rgb * proj.a;
 		}
 	}
+
+#ifdef USE_ENVIRONMENT_CONTACT_SHADOWS
+	shadow *= half(sample_environment_contact_shadow_spot(idx, screen_uv));
+#endif
 
 	light_compute(normal, hvec3(light_rel_vec_norm), eye_vec, size, hvec3(color), false, spot_attenuation * shadow, f0, roughness, metallic, half(spot_lights.data[idx].specular_amount), albedo, alpha, screen_uv, energy_compensation,
 #ifdef LIGHT_BACKLIGHT_USED

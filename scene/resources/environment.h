@@ -29,9 +29,13 @@
 /**************************************************************************/
 
 #pragma once
+// 画面增强补丁：来源于 B站 大菜头君（已移植至 Godot 4.8）
 
 #include "core/io/resource.h"
 #include "scene/resources/texture.h"
+#include "servers/rendering/better_ssr_settings.h" // BETTER_SSR_DEFAULT_ENVIRONMENT_V2
+#include "servers/rendering/environment_ssgi_settings.h" // ENVIRONMENT_SSGI_V2
+#include "servers/rendering/environment_contact_shadows_settings.h"
 
 class Sky;
 
@@ -127,6 +131,18 @@ private:
 	float ssr_fade_out = 2.0;
 	float ssr_depth_tolerance = 0.5;
 	void _update_ssr();
+	// Better SSR
+	BetterSSRSettings better_ssr_settings;
+	void _update_better_ssr();
+
+
+	// Environment SSGI
+	EnvironmentSSGISettings ssgi_settings;
+	void _update_ssgi();
+
+	// Contact shadows
+	EnvironmentContactShadowsSettings contact_shadows_settings;
+	void _update_contact_shadows();
 
 	// SSAO
 	bool ssao_enabled = false;
@@ -290,8 +306,165 @@ public:
 	float get_ssr_fade_out() const;
 	void set_ssr_depth_tolerance(float p_depth_tolerance);
 	float get_ssr_depth_tolerance() const;
+	// Better SSR
+#define BETTER_SSR_DECLARE_FLOAT(NAME) \
+	void set_##NAME(float p_value); \
+	float get_##NAME() const;
+#define BETTER_SSR_DECLARE_INT(NAME) \
+	void set_##NAME(int p_value); \
+	int get_##NAME() const;
 
-	// SSAO
+	void set_better_ssr_enabled(bool p_enabled);
+	bool is_better_ssr_enabled() const;
+
+	BETTER_SSR_DECLARE_INT(better_ssr_max_steps)
+	BETTER_SSR_DECLARE_INT(better_ssr_binary_steps)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_max_distance)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_pixel_stride)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_thickness)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_contact_bias)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_edge_fade)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_roughness_cutoff)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_far_fade_start)
+
+	void set_better_ssr_temporal_enabled(bool p_enabled);
+	bool is_better_ssr_temporal_enabled() const;
+	void set_better_ssr_temporal_hold_last_on_miss(bool p_enabled);
+	bool is_better_ssr_temporal_hold_last_on_miss() const;
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_temporal_weight)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_temporal_miss_decay)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_temporal_edge_recovery_strength)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_temporal_depth_rejection)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_temporal_normal_rejection)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_temporal_motion_response)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_velocity_scale)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_temporal_clamp_strength)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_temporal_max_frames)
+
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_roughness_blur_radius)
+	BETTER_SSR_DECLARE_INT(better_ssr_roughness_blur_samples)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_roughness_blur_power)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_roughness_fade_start)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_fallback_fade)
+
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_intensity)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_blend_factor)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_max_reflection_luminance)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_reflection_clamp_knee)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_camera_cut_distance)
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_camera_cut_angle_degrees)
+
+	void set_better_ssr_source_exclude_volumetric_fog(bool p_enabled);
+	bool is_better_ssr_source_exclude_volumetric_fog() const;
+	BETTER_SSR_DECLARE_FLOAT(better_ssr_source_fog_min_transmittance)
+
+#undef BETTER_SSR_DECLARE_FLOAT
+#undef BETTER_SSR_DECLARE_INT
+
+	// Environment SSGI
+	void set_ssgi_enabled(bool p_enabled);
+	bool is_ssgi_enabled() const;
+	void set_ssgi_ray_count(int p_value); int get_ssgi_ray_count() const;
+	void set_ssgi_max_steps(int p_value); int get_ssgi_max_steps() const;
+	void set_ssgi_max_distance(float p_value); float get_ssgi_max_distance() const;
+	void set_ssgi_step_length(float p_value); float get_ssgi_step_length() const;
+	void set_ssgi_thickness(float p_value); float get_ssgi_thickness() const;
+	void set_ssgi_contact_bias(float p_value); float get_ssgi_contact_bias() const;
+	void set_ssgi_edge_fade(float p_value); float get_ssgi_edge_fade() const;
+	void set_ssgi_far_fade_start(float p_value); float get_ssgi_far_fade_start() const;
+	void set_ssgi_bounce_clamp(float p_value); float get_ssgi_bounce_clamp() const;
+	void set_ssgi_environment_contribution(float p_value); float get_ssgi_environment_contribution() const;
+	void set_ssgi_emission_contribution(float p_value); float get_ssgi_emission_contribution() const;
+	void set_ssgi_hit_reprojection_enabled(bool p_value); bool is_ssgi_hit_reprojection_enabled() const;
+	void set_ssgi_hit_velocity_scale(float p_value); float get_ssgi_hit_velocity_scale() const;
+	void set_ssgi_hit_depth_rejection(float p_value); float get_ssgi_hit_depth_rejection() const;
+	void set_ssgi_hit_normal_rejection(float p_value); float get_ssgi_hit_normal_rejection() const;
+	void set_ssgi_radiance_mip(float p_value); float get_ssgi_radiance_mip() const;
+	void set_ssgi_current_frame_fallback(bool p_value); bool is_ssgi_current_frame_fallback() const;
+	void set_ssgi_prefilter_enabled(bool p_value); bool is_ssgi_prefilter_enabled() const;
+	void set_ssgi_prefilter_radius(int p_value); int get_ssgi_prefilter_radius() const;
+	void set_ssgi_prefilter_strength(float p_value); float get_ssgi_prefilter_strength() const;
+	void set_ssgi_prefilter_depth_sigma(float p_value); float get_ssgi_prefilter_depth_sigma() const;
+	void set_ssgi_prefilter_normal_power(float p_value); float get_ssgi_prefilter_normal_power() const;
+	void set_ssgi_prefilter_roughness_response(float p_value); float get_ssgi_prefilter_roughness_response() const;
+	void set_ssgi_temporal_enabled(bool p_value); bool is_ssgi_temporal_enabled() const;
+	void set_ssgi_temporal_hold_last_on_miss(bool p_value); bool is_ssgi_temporal_hold_last_on_miss() const;
+	void set_ssgi_temporal_soft_invalid_hold(bool p_value); bool is_ssgi_temporal_soft_invalid_hold() const;
+	void set_ssgi_history_weight(float p_value); float get_ssgi_history_weight() const;
+	void set_ssgi_static_history_weight(float p_value); float get_ssgi_static_history_weight() const;
+	void set_ssgi_miss_decay(float p_value); float get_ssgi_miss_decay() const;
+	void set_ssgi_depth_rejection(float p_value); float get_ssgi_depth_rejection() const;
+	void set_ssgi_normal_rejection(float p_value); float get_ssgi_normal_rejection() const;
+	void set_ssgi_roughness_rejection(float p_value); float get_ssgi_roughness_rejection() const;
+	void set_ssgi_motion_response(float p_value); float get_ssgi_motion_response() const;
+	void set_ssgi_velocity_scale(float p_value); float get_ssgi_velocity_scale() const;
+	void set_ssgi_max_history_frames(float p_value); float get_ssgi_max_history_frames() const;
+	void set_ssgi_variance_clip_gamma(float p_value); float get_ssgi_variance_clip_gamma() const;
+	void set_ssgi_motion_history_floor(float p_value); float get_ssgi_motion_history_floor() const;
+	void set_ssgi_motion_history_weight(float p_value); float get_ssgi_motion_history_weight() const;
+	void set_ssgi_history_ramp_frames(float p_value); float get_ssgi_history_ramp_frames() const;
+	void set_ssgi_motion_start_pixels(float p_value); float get_ssgi_motion_start_pixels() const;
+	void set_ssgi_motion_full_pixels(float p_value); float get_ssgi_motion_full_pixels() const;
+	void set_ssgi_motion_clip_relaxation(float p_value); float get_ssgi_motion_clip_relaxation() const;
+	void set_ssgi_history_search_radius(int p_value); int get_ssgi_history_search_radius() const;
+	void set_ssgi_bootstrap_enabled(bool p_value); bool is_ssgi_bootstrap_enabled() const;
+	void set_ssgi_bootstrap_initial_current_weight(float p_value); float get_ssgi_bootstrap_initial_current_weight() const;
+	void set_ssgi_bootstrap_emissive_clamp(float p_value); float get_ssgi_bootstrap_emissive_clamp() const;
+	void set_ssgi_bootstrap_frames(float p_value); float get_ssgi_bootstrap_frames() const;
+	void set_ssgi_denoise_iterations(int p_value); int get_ssgi_denoise_iterations() const;
+	void set_ssgi_denoise_depth_sigma(float p_value); float get_ssgi_denoise_depth_sigma() const;
+	void set_ssgi_denoise_normal_power(float p_value); float get_ssgi_denoise_normal_power() const;
+	void set_ssgi_denoise_luminance_sigma(float p_value); float get_ssgi_denoise_luminance_sigma() const;
+	void set_ssgi_denoise_roughness_response(float p_value); float get_ssgi_denoise_roughness_response() const;
+	void set_ssgi_denoise_strength(float p_value); float get_ssgi_denoise_strength() const;
+	void set_ssgi_second_temporal_enabled(bool p_value); bool is_ssgi_second_temporal_enabled() const;
+	void set_ssgi_second_hold_last_on_miss(bool p_value); bool is_ssgi_second_hold_last_on_miss() const;
+	void set_ssgi_second_history_weight(float p_value); float get_ssgi_second_history_weight() const;
+	void set_ssgi_second_miss_decay(float p_value); float get_ssgi_second_miss_decay() const;
+	void set_ssgi_second_low_frequency_mode(bool p_value); bool is_ssgi_second_low_frequency_mode() const;
+	void set_ssgi_second_change_threshold(float p_value); float get_ssgi_second_change_threshold() const;
+	void set_ssgi_ao_enabled(bool p_value); bool is_ssgi_ao_enabled() const;
+	void set_ssgi_ao_radius(float p_value); float get_ssgi_ao_radius() const;
+	void set_ssgi_ao_strength(float p_value); float get_ssgi_ao_strength() const;
+	void set_ssgi_ao_existing_light_influence(float p_value); float get_ssgi_ao_existing_light_influence() const;
+	void set_ssgi_intensity(float p_value); float get_ssgi_intensity() const;
+	void set_ssgi_max_added_luminance(float p_value); float get_ssgi_max_added_luminance() const;
+	void set_ssgi_indirect_saturation(float p_value); float get_ssgi_indirect_saturation() const;
+	void set_ssgi_material_ao_strength(float p_value); float get_ssgi_material_ao_strength() const;
+	void set_ssgi_camera_cut_distance(float p_value); float get_ssgi_camera_cut_distance() const;
+	void set_ssgi_camera_cut_angle_degrees(float p_value); float get_ssgi_camera_cut_angle_degrees() const;
+	void set_ssgi_debug_view(int p_value); int get_ssgi_debug_view() const;
+
+	// Contact shadows
+	void set_contact_shadows_enabled(bool p_enabled);
+	bool is_contact_shadows_enabled() const;
+	void set_contact_shadows_max_lights(int p_count);
+	int get_contact_shadows_max_lights() const;
+	void set_contact_shadows_length(float p_length);
+	float get_contact_shadows_length() const;
+	void set_contact_shadows_max_distance(float p_distance);
+	float get_contact_shadows_max_distance() const;
+	void set_contact_shadows_fade_distance(float p_distance);
+	float get_contact_shadows_fade_distance() const;
+	void set_contact_shadows_opacity(float p_opacity);
+	float get_contact_shadows_opacity() const;
+	void set_contact_shadows_bias(float p_bias);
+	float get_contact_shadows_bias() const;
+	void set_contact_shadows_thickness(float p_thickness);
+	float get_contact_shadows_thickness() const;
+	void set_contact_shadows_step_count(int p_steps);
+	int get_contact_shadows_step_count() const;
+	void set_contact_shadows_filter_enabled(bool p_enabled);
+	bool is_contact_shadows_filter_enabled() const;
+	void set_contact_shadows_filter_radius(int p_radius);
+	int get_contact_shadows_filter_radius() const;
+	void set_contact_shadows_filter_depth_sigma(float p_sigma);
+	float get_contact_shadows_filter_depth_sigma() const;
+	void set_contact_shadows_filter_normal_power(float p_power);
+	float get_contact_shadows_filter_normal_power() const;
+	void set_contact_shadows_edge_fade(float p_fade);
+	float get_contact_shadows_edge_fade() const;
+
 	void set_ssao_enabled(bool p_enabled);
 	bool is_ssao_enabled() const;
 	void set_ssao_radius(float p_radius);
